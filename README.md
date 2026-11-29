@@ -1,382 +1,170 @@
 # 学智汇
 
-> 面向垂直领域的共享知识库 Agentic RAG 问答系统
+面向校园与学习场景的共享知识库问答系统。上传课程资料、教务文档或学习笔记后，可以围绕指定知识库提问、查看回答引用，也可以将资料整理成带章节目录和交叉链接的 AI Wiki。
 
-Vue3 + SpringBoot + FastAPI/LangGraph 前后端分离架构。LangGraph 状态图五阶段流水线（路由 → 检索 → 工具 → 反思 → 回答），基于 Milvus 构建垂直知识库；支持混合检索、反思幻觉抑制、SSE 流式对话，并配套知识库管理、公开知识库、历史对话、管理员后台等完整业务闭环，Docker Compose 一键部署。
+**Vue 3 · Spring Boot 3 · FastAPI · LangGraph · Milvus**
 
----
+[界面演示](#界面演示) · [快速启动](#快速启动) · [系统架构](#系统架构) · [接口与开发](#接口与开发)
 
-## 目录
+## 界面演示
 
-- [项目简介](#项目简介)
-- [技术栈](#技术栈)
-- [项目演示](#项目演示)
-- [系统架构](#系统架构)
-- [项目结构](#项目结构)
-- [核心设计要点](#核心设计要点)
-- [快速启动（Docker Compose）](#快速启动docker-compose)
-- [本地开发](#本地开发)
-- [接口文档](#接口文档)
-- [环境依赖](#环境依赖)
+以下截图来自本地浏览器，使用 HTTP 缓存示例知识库。截图中的引用和 Wiki 内容取自或改编自 Mozilla Contributors 的 MDN 中文文档，采用 [CC BY-SA 2.5 或更高版本](https://creativecommons.org/licenses/by-sa/2.5/)。原文见 [HTTP 缓存](https://developer.mozilla.org/zh-CN/docs/Web/HTTP/Guides/Caching)、[HTTP 条件请求](https://developer.mozilla.org/zh-CN/docs/Web/HTTP/Guides/Conditional_requests)和 [HTTP 内容协商](https://developer.mozilla.org/zh-CN/docs/Web/HTTP/Guides/Content_negotiation)。
 
----
+### AI 对话
 
-## 项目简介
+选择知识库后发起 SSE 流式问答，按引用查看原始文档切片或 Wiki 章节。历史会话支持搜索、置顶和导出，作者也可配置知识库的常用问题。
 
-面向校园场景（课程、教务、校园生活等）的垂直领域问答系统。用户上传文档后自动向量化入库，提问时由 5 个单一职责 LLM 节点按状态图完成"路由 → 检索 → 工具调用 → 反思校验 → 回答组装"的完整链路，支持循环重试与幻觉抑制，并通过 SSE 流式返回答案。
+![AI 对话展示 ETag 问答与知识库引用](assets/readme/chat.png)
 
-除问答外，提供完整的知识库管理闭环：
+### AI Wiki
 
-- **我的知识库**：新建 / 编辑 / 删除、封面上传、文档上传与批量向量化入库
-- **检索测试**：从侧边栏选择知识库，或在知识库详情打开检索测试，查看当前问答配置下的前五条切片、来源、关键词与向量排名、重排分和耗时。
-- **公开知识库**：浏览他人分享的知识库，收藏、一键复制为可编辑副本
-- **AI Wiki**：在同一目录中切换知识库和章节，也可从知识库详情进入 Wiki。基于知识库文档自动生成结构化章节，正文可点击相关主题跳转。已有 Wiki 会识别正文中的同库章节标题。支持浏览和授权编辑，并回灌向量库提升 RAG 检索质量。
-- **切片查询**：在同一目录中选择知识库和已入库文档，右侧分页查看切片正文。窄窗口可通过「知识库与目录」打开目录。
-- **历史对话**：会话列表、历史消息持久化到 MySQL（含回答属性、思考过程、参考文献）
-- **对话便捷功能**：按标题搜索会话、会话置顶、导出 Markdown / TXT（含参考来源）、对 AI 回答评价并可取消；输入草稿按账号和会话隔离，刷新/切换后恢复，成功发送后清除，失败保留，退出登录清理
-- **知识库常用问题**：作者在知识库详情页维护最多 8 个问题（每个 200 字以内）；对话页选择关联知识库后可一键提问，未配置时展示默认提问
-- **管理员后台**：用户禁用 / 恢复 / 角色管理（仅超级管理员）；知识库与文档的彻底删除、恢复、向量删除与重入库（含重复文件哈希封禁）
+由知识库文档异步生成章节。左侧目录可切换知识库和章节，正文中的交叉链接可打开同库主题。作者和协作者可编辑页面或查看生成进度，生成页面也会写回向量索引，供后续问答检索。
 
-## 技术栈
+![AI Wiki 展示 HTTP 缓存知识库的目录与章节正文](assets/readme/wiki.png)
 
-| 模块 | 技术 |
-| --- | --- |
-| 前端 | Vue 3、Vite、Element Plus、Pinia、Axios、Vue Router、Vitest |
-| Java 业务服务 | Spring Boot 3、MyBatis-Plus、OpenFeign、Redis、SSE、JWT、Caffeine、腾讯云 COS、knife4j |
-| Python Agent 服务 | FastAPI、LangGraph、LangChain、pymilvus、rank_bm25、sentence-transformers |
-| 存储 | MySQL（业务数据）、Redis（会话记忆 / Agent 状态 / 任务队列）、Milvus（向量库，依赖 etcd + MinIO） |
-| LLM | DeepSeek（OpenAI 兼容接口）；本地开发可用 MockLLM 兜底 |
-| 部署 | Docker Compose 一键编排（8 个服务） |
+### 知识库管理
 
-## 项目演示
+支持批量上传文档、跟踪入库进度、管理协作者和维护常用问题。
 
-### 主要功能界面
+![知识库详情展示文档列表和入库状态](assets/readme/knowledge.png)
 
-| 功能模块   | 界面展示                                                     | 功能说明                                          |
-| ---------- | :----------------------------------------------------------- | ------------------------------------------------- |
-| AI 聊天    | ![image-20260824222020513](./assets/image-20260824222020513.png) | 基于 RAG 的智能问答界面，支持上下文对话和文档引用 |
-| 知识库管理 | ![image-20260826205904523](./assets/image-20260826205904523.png) | 创建知识库、查看和编辑知识库                      |
-| 公共知识库 | ![image-20260826205948681](./assets/image-20260826205948681.png) | 知识库添加与共享                                  |
-| 文档切片   | ![image-20260826210019857](./assets/image-20260826210019857.png) | 上传文档管理，入库向量管理                        |
-| 用户服务   | ![image-20260824222319751](./assets/image-20260824222319751.png) | 用户权限管理，用户删除                            |
+### 公开知识库
 
-> **提示**：点击图片可查看大图，所有界面均支持中英文切换
+按关键词查找其他用户共享的知识库。可以收藏常用知识库，也可以将其复制为可编辑副本。
 
-## 系统架构
+![公开知识库展示搜索结果、收藏和复制副本的入口](assets/readme/public-knowledge.png)
 
-```
-                     前端 Web（Vue3 + Element Plus：对话 / 知识库 / 管理后台）
-                                  │  HTTP / SSE
-                                  ▼
-                 ┌────────────────────────────────────┐
-                 │        Java‑Backend (SpringBoot)   │
-                 │  鉴权 · 知识库管理 · 对话存储        │
-                 │  SSE 转发 · 长任务队列 · 管理员       │
-                 └───────┬────────────────────────────┘
-                         │ Feign 调用 / SSE 流式转发（AGENT_TOKEN 校验）
-                         ▼
-          ┌───────────────────────────────────────────┐
-          │   Python‑Agent (FastAPI + LangGraph)      │
-          │                                           │
-          │     router_agent（路由）                    │
-          │          │                                │
-          │          ▼                                │
-          │     retrieve_agent（BM25 + 向量混合检索）    │
-          │          │                                │
-          │          ▼                                │
-          │     tool_agent（回调 Java 取业务数据）       │
-          │          │                                │
-          │          ▼                                │
-          │     reflect_agent（幻觉校验 · 判断二次检索）  │
-          │          │              ▲                 │
-          │          │  循环重试/二次检索               │
-          │          ▼              └─────────────────┘
-          │     answer_agent（回答组装）                │
-          └──┬─────────┬────────────┬─────────────────┘
-             │         │            │
-             ▼         ▼            ▼
-          Milvus    Redis        DeepSeek LLM
-          向量库   会话/Agent状态    生成
+### 文档切片
 
-  文档入库链路：前端上传 → Java 接收校验（重复文件哈希检测）并落盘 → 调用 Python 向量化接口 → Python 解析文档（pypdf / python-docx）并语义分块 → Milvus 入库 → 回调 Java 更新向量状态
+通过「切片查询」切换知识库和已入库文档，分页查看切片正文。作者和协作者可以在这里查看切片与入库进度。
 
-  AI Wiki 生成链路：前端「生成 Wiki」→ Java 校验权限并提交 Redis 队列（xzh:task:wiki）→ Python WikiWorker 解析文档
-  → LLM 大纲规划（JSON）→ 逐页撰写（关键词重叠选取源文档片段作上下文）→ 页面 Markdown 回灌 Milvus（doc_id=wiki-{uuid}）
-  → 回调 Java 整体替换 wiki_page 表 → 前端轮询任务状态后展示
-```
+![切片查询展示 HTTP 缓存文档的目录、切片正文和当前结果范围](assets/readme/document-chunks.png)
 
-**五阶段问答流程：**
+### 检索测试
 
-```
-用户提问（前端 SSE 请求）
-   │
-   ▼
-router_agent（路由：意图识别 → 选择链路）
-   │
-   ▼
-retrieve_agent（混合检索：BM25 + 向量召回）
-   │
-   ▼
-tool_agent（工具调用：回调 Java 获取业务数据）
-   │
-   ▼
-reflect_agent（反思校验）
-   │              ▲
-   │  二次检索 ────┘（信息不充分 / 幻觉风险）
-   ▼
-answer_agent（组装回答）
-   │
-   ▼
-SSE 流式返回前端
-```
+输入查询后，查看当前问答配置下的前五条候选切片、来源、关键词与向量排名、重排得分和耗时。
 
-问答范围识别结合当前选择与最近历史：全库概览读取 Java 鉴权后的完整 Wiki 标题、摘要和目录版本；无 Wiki 时仅根据原始文档目录说明范围，不推断正文。限定主题与具体问题继续使用混合检索。来源追问读取对应历史回答实际保存的引用，回答加工复用旧回答，不以新检索冒充旧依据。取证失败与空库分别处理。上述路径仅优化回答，不增加管理操作或修改现有业务操作规则。
+![检索测试展示 HTTP 缓存查询的候选切片与排序信息](assets/readme/retrieval.png)
 
-## 项目结构
+### 用户管理
 
-```
-学智汇/
-├── frontend/                 # Vue3 前端（对话 / 知识库 / 公开知识库 / 管理后台）
-├── java-backend/             # SpringBoot 业务服务（对外接口 + 权限 + 业务存储）
-├── python-agent/             # FastAPI + LangGraph Agent 服务（AI 逻辑）
-├── docs/                     # 项目设计文档（项目计划、项目结构）
-├── assets/                   # README 截图资源
-├── docker-compose.yml        # 一键编排 8 个服务：mysql、redis、etcd、minio、milvus、java、python、frontend
-├── docker-compose.pull-mirror.yml   # 国内镜像加速版本
-├── .env.example              # 环境变量模板（复制为 .env 后填写密钥）
-├── .env                      # 部署密钥（DEEPSEEK_API_KEY / AGENT_TOKEN / JWT_SECRET，不入库）
-├── mianshi/                  # 面试准备材料
-└── README.md
-```
+管理员可按账号、昵称或状态筛选用户，并禁用或恢复账号。超级管理员可以将其他用户在普通用户与管理员之间切换。截图使用演示账号。
 
-详细结构见 [docs/项目结构.md](docs/项目结构.md)。
+![用户管理展示示例账号的角色、状态和管理操作](assets/readme/user-management.png)
 
-## 核心设计要点
+## 快速启动
 
-### 前端职责
+本地使用 Docker Compose 运行后端和中间件，使用 Vite 启动前端。准备 Docker、Docker Compose，以及 Node.js 20.19+（20.x）或 22.12+。
 
-1. Vue 3 + Element Plus 单页应用，Pinia 状态管理，Axios 统一封装（token 注入、登录失效自动跳转）；
-2. 对话页 SSE 流式打字机效果，回答附带思考过程（工具调用）、来源文档、参考文献（可折叠）；
-3. 我的知识库 / 公开知识库 / 知识库详情（文档管理与批量操作）/ 设置 / 管理员后台完整页面。
+### 1. 配置环境变量
 
-### Java-backend 职责
-
-1. 用户登录、JWT 鉴权，LoginInterceptor + `@RequireRole` 角色权限校验；
-2. MySQL：用户、知识库 / 文档、收藏 / 成员、对话记录（会话 + 消息 + 思考 + 参考文献）、封禁文件哈希；
-3. 接收前端上传文件，做基础解析与文件落盘，调用 python-agent 做向量化入库 / 删向量；
-4. SSE 接收前端，调用 Python SSE 接口，把 token 流式透传给前端；
-5. Feign 调用 Agent 普通接口；长耗时向量化任务写入 Redis List，Python worker 消费，前端轮询任务状态；
-6. **Python Agent 需要业务数据时，通过 `/internal/agent/*` 回调 Java，Java 校验 `AGENT_TOKEN`**；
-7. 管理员能力：用户禁用 / 恢复、角色管理（仅超级管理员），知识库与文档的彻底删除 / 恢复 / 清向量，重复文件哈希封禁。
-
-### python-agent 职责
-
-1. 只处理 AI 相关逻辑，**不直接访问 MySQL**；
-2. LangGraph 状态图，5 个处理节点流转，支持循环重试；
-3. RAG 全套：文档分块（语义分块 + 重叠窗口）、混合检索（BM25 + 向量）、交叉编码器重排；
-4. 读写 Milvus 向量库；读写 Redis 存放会话、Agent 状态、任务；
-5. 提供接口给 Java 调用（`AGENT_TOKEN` 校验）；必要时回调 Java 接口获取业务数据。
-6. LLM 答案缓存（精确 + 语义）：新会话首问命中即直接返回历史答案，省 token 与延迟；business（用户业务数据）与历史追问类回答永不缓存，知识库内容变更（入库/删向量/Wiki 回灌）自动按域失效，缓存层异常静默降级不影响问答。配置见 `.env.example` 的 `ANSWER_CACHE_*`。
-
-## 快速启动（Docker Compose）
-
-前置要求：已安装 Docker 与 Docker Compose。
+在项目根目录复制模板。
 
 ```bash
-# 1. 配置部署密钥：从模板复制 .env 并填写（docker compose 自动读取）
 cp .env.example .env
-#    DEEPSEEK_API_KEY=<必填，DeepSeek 平台获取>
-#    AGENT_TOKEN=<强随机值>   # Java 调 Python 的内部鉴权
-#    JWT_SECRET=<强随机值>    # Java 登录 JWT 签名
-#    MYSQL_ROOT_PASSWORD=<可选，默认 111111>
-
-# 2. 一键编排启动（mysql/redis/etcd/minio/milvus/java/python/frontend 共 8 个服务）
-docker compose up -d --build
-
-# 3. 查看日志
-docker compose logs -f
-
-# 4. 停止
-docker compose down
 ```
 
-启动后访问：
+| 配置项 | 用途 |
+| --- | --- |
+| `DEEPSEEK_API_KEY` | 默认模型与管理员问答使用的密钥 |
+| `USER_API_KEY`、`USER_LLM_BASE_URL`、`USER_LLM_MODEL` | 普通用户问答的密钥、OpenAI 兼容服务地址与对应模型名 |
+| `AGENT_TOKEN`、`JWT_SECRET` | Java 与 Python 内部鉴权、登录签名。分别使用至少 32 字节的随机值 |
+| `ADMIN_PASSWORD` | 可选，首次创建 `admin` 时使用。留空会生成随机密码并在 Java 容器日志中输出一次 |
 
-- 前端：`http://localhost`（Nginx 托管，端口 80）
-- Java 接口文档（knife4j）：`http://localhost:8123/api/doc.html`
-- Python Agent Swagger：`http://localhost:8000/docs`
-- MinIO 控制台：`http://localhost:9001`（minioadmin / minioadmin）
-- MySQL 宿主端口：`3307`
+MySQL、Redis、MinIO 和 COS 的配置说明见 [`.env.example`](.env.example)。
 
-## 本地开发
+### 2. 启动后端
 
-### 1. 启动依赖服务
+全新环境的模型缓存为空，而 Compose 默认使用离线模型加载。先联网填充共享缓存，再启动后端。
 
 ```bash
-docker compose up mysql redis etcd minio milvus -d
+docker compose build python-agent
+docker compose run --rm --no-deps -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 python-agent python -c '
+from config import settings
+from storage.embedding import EmbeddingModel
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+EmbeddingModel(settings.embedding_model)
+AutoTokenizer.from_pretrained(settings.reranker_model)
+AutoModelForSequenceClassification.from_pretrained(settings.reranker_model)
+'
+docker compose up -d --build java-backend python-agent
+docker compose ps
 ```
 
-MySQL 首次启动会自动执行 `java-backend/sql/init.sql` 建表。
+已有模型缓存时，直接执行 `docker compose up -d --build java-backend python-agent`。MySQL 首次创建数据卷时会执行 [初始化 SQL](java-backend/sql/init.sql)。
 
-### 2. 启动 java-backend
+### 3. 启动前端
 
-```bash
-cd java-backend
-./mvnw spring-boot:run -Dspring-boot.run.profiles=local
-```
-
-- 配置在 `src/main/resources/application.yml`（MySQL / Redis / Python Agent 地址；本地端口 `8123`，context-path=`/api`）
-- MySQL 走本地 Docker 容器（`localhost:3307`）；真实密码在 gitignored 的 `application-local.yml`（`spring.datasource.password`，与根目录 `.env` 的 `MYSQL_ROOT_PASSWORD` 保持一致）
-- 需设置环境变量 `JWT_SECRET`（本地开发可临时给任意字符串）
-
-### 3. 启动 python-agent
-
-```bash
-cd python-agent
-pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
-```
-
-- 配置在 `.env`（`DEEPSEEK_API_KEY`、`AGENT_TOKEN`、`JAVA_BASE_URL`、`VECTOR_STORE=milvus|local`）
-- 本地无 Key 时可设 `ALLOW_MOCK_LLM=true` 用 MockLLM 兜底（仅限开发环境）
-
-### 4. 启动前端
+在另一个终端运行以下命令，打开 `http://localhost:5173` 注册或登录。Vite 会把 `/api` 转发到 Java 服务。
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-- 开发地址 `http://localhost:5173`，Vite 已把 `/api` 代理到 `http://localhost:8123`
+登录后，在「我的知识库」新建知识库并上传资料。看到文档入库成功后，在「AI 对话」选择该知识库提问，或从知识库详情生成 Wiki。仓库附带的 [MDN 中文 HTTP 指南采集脚本](scripts/crawl_kb_docs.py) 可用来准备示例资料，在根目录运行 `python scripts/crawl_kb_docs.py` 即可下载。
 
-### 采集知识库测试文档
+| 本地服务 | 地址 |
+| --- | --- |
+| Java 接口文档（Knife4j） | `http://localhost:8123/api/doc.html` |
+| Java 健康检查 | `http://localhost:8123/api/actuator/health` |
+| Python Agent 健康检查 | `http://localhost:8000/health` |
+| MinIO 控制台 | `http://localhost:9051` |
+| MySQL | `127.0.0.1:3307` |
 
-在项目根目录运行 `python scripts/crawl_kb_docs.py`，将 8 篇 MDN 中文 HTTP 指南下载到 `data/kb-test-docs/mdn-http/`。脚本只用 Python 标准库，保留每篇文档的署名和许可，跳过已有文件，不会自动上传。
+用 `docker compose logs -f java-backend python-agent` 查看日志，或在项目根目录运行 `docker compose down` 停止服务。生产前端由 Nginx 提供 HTTPS，证书路径和端口映射见 [生产编排](docker-compose.prod.yml)，部署入口见 [`deploy.sh`](deploy.sh)。
 
-用 `python scripts/crawl_kb_docs.py caching conditional_requests --output data/kb-cache-test` 可只采集缓存和条件请求两篇。将生成的 `.md` 文件上传到测试知识库，待文档处理完成后点击「生成 Wiki」。
+## 系统架构
 
-> 知识库详情页的「上传文档」支持一次选择多个文件，逐个提交；单个文件失败不影响其余文件，上传完成后会汇总提示提交向量化、内容重复和失败的个数。
+```mermaid
+flowchart LR
+    Web["Vue 3 前端"] <-->|"HTTP / SSE"| Java["Spring Boot<br/>鉴权、知识库、会话"]
+    Java <-->|"Agent API / 内部回调"| Python["FastAPI / LangGraph<br/>问答、检索、Wiki"]
+    Java --> MySQL[("MySQL")]
+    Java -->|"提交异步任务"| Redis[("Redis")]
+    Python -->|"消费任务、会话和缓存"| Redis
+    Java -->|"保存上传文档"| Files[("共享文件卷")]
+    Python -->|"读取文档"| Files
+    Python --> Milvus[("Milvus")]
+    Python --> LLM["DeepSeek / OpenAI 兼容模型"]
+```
 
-## 接口文档
+- **文档入库** · Java 校验并保存上传文档，通过 Redis 提交任务。Python Worker 解析、分块并写入 Milvus，再回调 Java 更新文档状态。
+- **问答路由** · LangGraph 按问题分流。知识库问答走 BM25 与向量混合检索、可配置的交叉编码器重排和证据校验，证据不足时可再次检索。业务问题由工具回调 Java，通用对话可直接生成。Java 将回答通过 SSE 转发至浏览器。
+- **目录与来源** · 全库概览读取有权访问的 Wiki 目录，尚未生成 Wiki 时使用原始文档目录。追问回答依据时读取该历史回答保存的引用。
+- **AI Wiki** · Python Worker 从源文档规划目录、撰写 Markdown 章节并建立索引。Java 在生成成功后保存页面，供前端浏览和编辑。
+- **会话与缓存** · MySQL 保存会话、消息和引用。Redis 保存 Agent 会话上下文与首问答案缓存。知识库入库、删除向量或更新 Wiki 后，相关缓存会失效。
 
-新增便捷功能接口（均需登录，沿用现有响应格式）：
+## 接口与开发
 
-- `PUT /api/chat/sessions/{sessionId}/pin`：`{"pinned":true}` 置顶，`false` 取消；仅本人可操作，置顶不改变活跃时间。
-- `PUT /api/chat/sessions/{sessionId}/messages/{messageId}/feedback`：`{"feedback":1}` 有帮助、`-1` 没帮助、`0` 取消；仅本人会话内的 AI 回答可评价。历史接口新增字符串 `id`、整数 `feedback`，会话列表新增布尔 `pinned`。
-- `GET /api/knowledge/{id}/questions`：读取有权查看的知识库常用问题，返回字符串数组。
-- `PUT /api/knowledge/{id}/questions`：作者提交 `{"questions":["如何考核？"]}`，整体保存顺序；空数组清空，空白或重复问题会被拒绝。
+### 主要接口
 
-搜索与导出由前端完成，不增加模型调用；置顶和评价持久化到 MySQL。Java 启动时 `ChatConvenienceInitializer` 会自动为旧数据库补充 `chat_session.pinned`、`chat_message.feedback` 和 `knowledge_questions` 表；新部署仍使用 `sql/init.sql`。上线需重新构建 Java 和前端服务。
+下表为 Java 对外接口。完整列表可在本地 Knife4j 查看，Python 内部路由见 [`python-agent/api/`](python-agent/api)。
 
-### Java 对外接口（前端调用，统一前缀 `/api`）
+| 方法与路径 | 用途 |
+| --- | --- |
+| `POST /api/chat/stream` | 提交对话请求并接收 SSE |
+| `GET /api/chat/sessions/{sessionId}/history` | 读取历史消息与引用 |
+| `PUT /api/chat/sessions/{sessionId}/pin` | 置顶或取消置顶 |
+| `PUT /api/chat/sessions/{sessionId}/messages/{messageId}/feedback` | 保存或取消回答评价 |
+| `POST /api/knowledge/{id}/upload` | 上传文档 |
+| `GET /api/knowledge/{id}/docs?includeProgress=true` | 查询文档列表，作者和协作者可读取切片与入库进度 |
+| `GET /api/knowledge/{id}/docs/{docId}/chunks` | 分页读取文档切片 |
+| `POST /api/knowledge/{id}/retrieval-test` | 调试混合检索 |
+| `GET / PUT /api/knowledge/{id}/questions` | 读取或由作者更新知识库常用问题 |
+| `POST /api/knowledge/{id}/wiki/generate` | 提交 Wiki 生成任务 |
+| `GET /api/knowledge/{id}/wiki/progress` | 作者和协作者查询最近一次 Wiki 生成进度 |
+| `GET /api/task/{id}` | 查询异步任务状态 |
 
-**认证**
+### 仓库导航
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| POST | `/api/auth/register` | 注册 |
-| POST | `/api/auth/login` | 登录 |
-| POST | `/api/auth/logout` | 退出登录 |
-| GET | `/api/auth/me` | 当前用户信息 |
-| PUT | `/api/auth/profile` | 更新昵称 / 头像 / 简介 |
-| POST | `/api/auth/avatar` | 上传头像，返回公网 URL |
-
-**知识库**
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| POST | `/api/knowledge/create` | 创建知识库 |
-| POST | `/api/knowledge/update` | 更新知识库 |
-| GET | `/api/knowledge/list` | 我的 + 收藏列表 |
-| GET | `/api/knowledge/public/list` | 公开知识库列表 |
-| GET | `/api/knowledge/{id}` | 知识库详情 |
-| POST / DELETE | `/api/knowledge/{id}/favorite` | 收藏 / 取消收藏 |
-| POST | `/api/knowledge/{id}/copy` | 复制为副本 |
-| POST | `/api/knowledge/cover` | 封面上传 |
-| GET / POST / DELETE | `/api/knowledge/{id}/members[/{userId}]` | 成员（协作者）管理 |
-| DELETE | `/api/knowledge/{id}` | 删除知识库（逻辑删除） |
-
-**文档**
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| POST | `/api/knowledge/{id}/upload` | 上传文档 |
-| GET | `/api/knowledge/{id}/docs` | 文档列表 |
-| POST | `/api/knowledge/{id}/docs/batch-vectorize` | 批量向量化入库 |
-| POST | `/api/knowledge/{id}/docs/batch-delete` | 批量删除文档 |
-| POST | `/api/knowledge/{id}/docs/batch-remove-vector` | 批量删除向量 |
-| DELETE | `/api/knowledge/{id}/docs/{docId}` | 删除文档 |
-| POST | `/api/knowledge/{id}/docs/{docId}/revectorize` | 重新向量化入库 |
-| POST | `/api/knowledge/{id}/docs/{docId}/remove-vector` | 删除向量 |
-| POST | `/api/knowledge/{id}/docs/{docId}/restore` | 恢复文档 |
-| DELETE | `/api/knowledge/{id}/docs/{docId}/purge` | 彻底删除文档 |
-
-**对话 / 任务 / 设置**
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| POST | `/api/chat` | 非流式对话 |
-| GET | `/api/chat/stream?sessionId=` | SSE 流式对话 |
-| GET | `/api/chat/sessions` | 会话列表 |
-| GET | `/api/chat/sessions/{sessionId}/history` | 历史消息（含思考、参考文献） |
-| DELETE | `/api/chat/sessions/{sessionId}` | 删除会话 |
-| GET | `/api/task/{id}` | 查询向量化任务状态 |
-| GET | `/api/settings` | 查询用户设置 |
-| PUT | `/api/settings/vectorize-default` | 上传文档默认入库开关 |
-| PUT | `/api/settings/collapse-refs` | 参考文献默认折叠开关 |
-
-**AI Wiki（知识库文档 → LLM 结构化知识页）**
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| POST | `/api/knowledge/{id}/wiki/generate` | 生成 / 重新生成 Wiki（异步任务，返回 taskId 轮询） |
-| GET | `/api/knowledge/{id}/wiki` | Wiki 页面列表（不含正文） |
-| GET | `/api/knowledge/{id}/wiki/{pageId}` | 页面详情（含 Markdown 正文） |
-| PUT | `/api/knowledge/{id}/wiki/{pageId}` | 手动编辑页面（标题/正文，作者/协作者） |
-| DELETE | `/api/knowledge/{id}/wiki` | 删除整个 Wiki（含 Milvus 中 wiki 向量清理） |
-
-**管理后台（管理员和超级管理员）**
-
-只有超级管理员可以将其他用户在普通用户与管理员之间切换，不能通过接口授予超级管理员角色。新版 Java 后端启动时，会将原本为管理员且未删除的内置 `admin` 账号升级为超级管理员，不重置密码。新部署直接创建超级管理员 `admin`。
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/admin/user/list` | 用户列表 |
-| PUT | `/api/admin/user/{id}/role` | 修改用户角色（仅超级管理员） |
-| DELETE / PUT | `/api/admin/user/{id}` 、 `/restore` | 禁用 / 恢复用户 |
-| GET | `/api/admin/knowledge/list`、`/api/admin/knowledge/{id}/docs` | 全局知识库 / 文档列表 |
-| DELETE / PUT | `/api/admin/knowledge/{id}` 、 `/restore` | 彻底删除 / 恢复知识库 |
-| DELETE / PUT / POST / POST | `/api/admin/knowledge/{id}/docs/{docId}`（`/restore` `/revectorize` `/remove-vector`） | 文档删除 / 恢复 / 重入库 / 清向量 |
-| POST | `/api/admin/knowledge/{id}/docs/batch-remove-vector`、`/batch-delete` | 批量操作 |
-
-### Python Agent 接口（Java 调用，需携带 `AGENT_TOKEN`）
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| POST | `/api/agent/chat` | 普通对话 |
-| GET | `/api/agent/stream?session_id=` | SSE 流式 Agent |
-| POST | `/api/knowledge/vectorize` | 文档向量化入库 |
-| POST | `/api/knowledge/delete` | 删除文档向量 |
-
-### Python 回调 Java（Java 校验 `AGENT_TOKEN`，前缀 `/api/internal/agent`）
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/internal/agent/user-stats` | Agent 获取业务数据 |
-| GET | `/internal/agent/knowledge-outline` | 完整 Wiki/文档目录；`total`、`uncovered_document_count` 为 JSON 整数，文档 ID 为字符串 |
-| GET | `/internal/agent/conversation-evidence` | 按会话所有权读取历史回答及当前有权访问的原始引用 |
-| POST | `/internal/agent/chat-save` | 回写对话（回答 / 思考 / 参考文献） |
-| POST | `/internal/agent/vector-callback` | 向量化结果回调 |
-| POST | `/internal/agent/wiki-callback` | Wiki 生成结果回调（SUCCESS 整体替换 wiki_page，FAILED 旧 Wiki 保留） |
-
-## 环境依赖
-
-- **MySQL 8.0**：用户、知识库 / 文档、收藏 / 成员、对话记录、封禁哈希（docker-compose 挂载 `java-backend/sql/init.sql` 初始化建表）
-- **Redis 7**：会话记忆、Agent 状态、向量化任务队列
-- **Milvus 2.4 + etcd + MinIO**：知识库向量存储与检索
-- **LLM**：DeepSeek API（OpenAI 兼容接口）；开发环境可用 MockLLM 兜底
-
----
-
-*更多实现细节见 [docs/项目结构.md](docs/项目结构.md)。*
+| 路径 | 主要内容 |
+| --- | --- |
+| [`frontend/`](frontend) | Vue 3、Element Plus、Pinia、Vite 和页面测试 |
+| [`java-backend/`](java-backend) | Spring Boot、MyBatis-Plus、OpenFeign、鉴权和业务接口 |
+| [`python-agent/`](python-agent) | FastAPI、LangGraph、检索、文档处理和 Wiki Worker |
+| [`docker-compose.yml`](docker-compose.yml) | 应用服务及 MySQL、Redis、Milvus、etcd、MinIO |
+| [`docker-compose.pull-mirror.yml`](docker-compose.pull-mirror.yml) | 镜像拉取加速覆盖配置 |
+| [项目结构](docs/项目结构.md) | 模块划分与实现说明 |
