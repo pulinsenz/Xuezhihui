@@ -2,16 +2,24 @@
   <div class="knowledge-cover" aria-hidden="true">
     <img v-if="src" :src="src" class="knowledge-cover__image" alt="" loading="lazy" />
     <div v-else class="knowledge-cover__placeholder">
-      <span class="knowledge-cover__title">{{ name }}</span>
+      <span class="knowledge-cover__title" :style="{ '--cover-title-width': estimatedTitleWidth }">{{ name }}</span>
     </div>
   </div>
 </template>
 
 <script setup>
-defineProps({
+import { computed } from 'vue'
+
+const props = defineProps({
   src: String,
   name: String,
 })
+
+// Lowercase Latin letters and digits are narrower than full-width glyphs.
+const estimatedTitleWidth = computed(() => Array.from(props.name ?? '').reduce(
+  (width, character) => width + (/[a-z0-9]/.test(character) ? 0.8 : 1),
+  0,
+))
 </script>
 
 <style scoped>
@@ -56,10 +64,14 @@ defineProps({
 }
 
 .knowledge-cover__placeholder {
+  --cover-title-padding-top: 24px;
+  --cover-title-padding-bottom: 8px;
+  --cover-title-line-height: 1.2;
+  container-type: inline-size;
   display: grid;
   place-items: center;
   height: var(--cover-height);
-  padding: 32px 20px 16px;
+  padding: var(--cover-title-padding-top) 20px var(--cover-title-padding-bottom);
   background: var(--kb-cover-bg);
 }
 
@@ -72,7 +84,15 @@ defineProps({
   color: color-mix(in srgb, var(--el-color-warning) 68%, color-mix(in srgb, var(--el-color-danger), var(--t1)));
   font-family: 'Kaushan Script', 'Kaiti SC', KaiTi, STKaiti, cursive;
   font-size: var(--text-num);
-  line-height: 1.2;
+  font-size: clamp(
+    var(--text-num),
+    calc(100cqi / (var(--cover-title-width) + 0.4)),
+    calc(
+      (var(--cover-height) - var(--cover-title-padding-top) - var(--cover-title-padding-bottom)) /
+        var(--cover-title-line-height)
+    )
+  );
+  line-height: var(--cover-title-line-height);
   overflow-wrap: anywhere;
   text-align: center;
   text-wrap: balance;
