@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -45,7 +46,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * @author pulinsenz
  */
 @ActiveProfiles("test")
-@SpringBootTest(properties = "jwt.secret=test-secret-for-integration-tests-0123456789abcdef0123456789abcdef")
+@SpringBootTest(properties = {
+        "jwt.secret=test-secret-for-integration-tests-0123456789abcdef0123456789abcdef",
+        // 用本地存储验证真实上传和封禁链路，避免依赖外部 COS 桶。
+        "cos.client.host="
+})
 @AutoConfigureMockMvc
 class AdminControllerTest {
 
@@ -285,7 +290,7 @@ class AdminControllerTest {
         // 用户 A、B 各自知识库上传同一份内容
         String tokenA = createNormalUserAndLogin();
         long kA = createKnowledge(tokenA, "A 的知识库");
-        byte[] content = "管理员要封禁的敏感文件内容".getBytes(StandardCharsets.UTF_8);
+        byte[] content = ("管理员要封禁的测试文件 " + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8);
         String uploadA = uploadResp(tokenA, kA, "a.txt", content);
         assertEquals(0, objectMapper.readTree(uploadA).get("code").asInt());
         String docIdA = firstDocId(tokenA, kA);
