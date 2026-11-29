@@ -117,9 +117,16 @@ def _run(llm, monkeypatch):
 
 def test_process_wiki_generate_success_flow(wiki_env, monkeypatch):
     llm = FakeWikiLLM()
-    result = _run(llm, monkeypatch)
+    monkeypatch.setattr(generator.runtime, "user_llm", llm, raising=False)
+    progress = []
+    result = process_wiki_generate("k1", DOCS, lambda *args: progress.append(args))
 
     assert result["status"] == "SUCCESS"
+    assert progress == [
+        ("READING_DOCUMENTS", 0, 2), ("READING_DOCUMENTS", 1, 2), ("READING_DOCUMENTS", 2, 2),
+        ("PLANNING",),
+        ("WRITING", 0, 2), ("WRITING", 1, 2), ("WRITING", 2, 2),
+    ]
     assert len(result["pages"]) == 2
     assert result["pages"][0]["title"] == "机器学习"
     for page in result["pages"]:

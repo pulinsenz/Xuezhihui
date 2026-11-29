@@ -8,7 +8,7 @@ import java.io.Serializable;
 
 /**
  * AI Wiki 页面视图对象。
- * 列表接口不含 content（正文较大），详情接口携带。
+ * 详情接口携带 content，列表接口按需返回。
  *
  * @author pulinsenz
  */
@@ -21,6 +21,9 @@ public class WikiPageVO implements Serializable {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long id;
 
+    /** 检索命中使用的文档 ID，用于将对话引用定位到 Wiki 原页。 */
+    private String vectorDocId;
+
     /**
      * 页面标题
      */
@@ -32,7 +35,7 @@ public class WikiPageVO implements Serializable {
     private String summary;
 
     /**
-     * Markdown 正文（仅详情接口返回）
+     * Markdown 正文
      */
     private String content;
 

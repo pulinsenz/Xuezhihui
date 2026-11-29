@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { createMemoryHistory, createRouter, createWebHistory, RouterView } from 'vue-router'
 import request from '../../api/request'
 import { deleteDoc, updateKnowledge, updateWikiPage } from '../../api/knowledge'
 import { useAuthStore } from '../../stores/auth'
@@ -28,6 +28,7 @@ let wrapper
 let router
 let auth
 let docs
+let wikiOverviewContent
 let wikiContent
 let publicName
 
@@ -39,7 +40,8 @@ beforeEach(() => {
     unobserve() {}
     disconnect() {}
   })
-  docs = [{ id: docId, name: '课程实验.md' }]
+  docs = [{ id: docId, name: '课程实验.md', vectorStatus: 'SUCCESS' }]
+  wikiOverviewContent = '[实验步骤](#wiki-page-2)'
   wikiContent = '第一次实验'
   publicName = '材料实验'
   request.get.mockImplementation(async (path, config) => {
@@ -53,9 +55,11 @@ beforeEach(() => {
       case `/knowledge/${otherKnowledge.id}/docs`: return []
       case docsPath: return docs
       case chunksPath: return Array.from({ length: 21 }, (_, index) => `切片正文 ${index + 1}`)
-      case wikiPath: return wikiPages
-      case `${wikiPath}/41`: return { ...wikiPages[0], content: '概览正文' }
-      case `${wikiPath}/42`: return { ...wikiPages[1], content: wikiContent }
+      case `${wikiPath}/progress`: return null
+      case wikiPath: return [
+        { ...wikiPages[0], content: wikiOverviewContent },
+        { ...wikiPages[1], content: wikiContent },
+      ]
       default: throw new Error(`Unexpected request: ${path}`)
     }
   })
@@ -63,17 +67,18 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount()
+  router?.options.history.destroy()
   localStorage.clear()
   vi.resetAllMocks()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
-async function open(path) {
+async function open(path, history = createMemoryHistory()) {
   const pinia = createPinia()
   auth = useAuthStore(pinia)
   auth.setSession('token-1', { id: '1', userName: '测试用户', userRole: 'user' })
-  router = createRouter({ history: createMemoryHistory(), routes: appRouter.options.routes })
+  router = createRouter({ history, routes: appRouter.options.routes })
   await router.push(path)
   wrapper = mount({ render: () => h(RouterView) }, {
     global: {
@@ -100,6 +105,41 @@ async function go(path) {
   await router.push(path)
   await flushPromises()
 }
+
+it.each([
+  { listPath: '/knowledge', switchChapter: false },
+  { listPath: '/public-knowledge', switchChapter: true },
+])('从 Wiki 返回文档后再次返回 $listPath', async ({ listPath, switchChapter }) => {
+  window.history.replaceState(null, '', '/')
+  await open(listPath, createWebHistory())
+  await wrapper.get('.kb-card').trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('KnowledgeDetail'))
+
+  const wikiButton = wrapper.findAll('.detail-header-card .actions button').find((button) => button.text() === 'AI Wiki')
+  await wikiButton.trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(wikiPath))
+  if (switchChapter) {
+    await wrapper.findAll('.wiki-sidebar .page-item')[1].trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.query.page).toBe('42'))
+  }
+
+  await wrapper.get('button[aria-label="返回知识库"]').trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('KnowledgeDetail'))
+  await wrapper.get('button[aria-label="返回"]').trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(listPath))
+})
+
+it('直达 Wiki 章节后仍能从文档页返回知识库列表', async () => {
+  window.history.replaceState(null, '', '/')
+  await open(`${wikiPath}?page=42`, createWebHistory())
+
+  await wrapper.findAll('.wiki-sidebar .page-item')[0].trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.query.page).toBe('41'))
+  await wrapper.get('button[aria-label="返回知识库"]').trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('KnowledgeDetail'))
+  await wrapper.get('button[aria-label="返回"]').trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/knowledge'))
+})
 
 it('切换知识工具页保留切片页码和检索输入，删除文档后清理旧切片', async () => {
   await open('/vector-chunks')
@@ -164,15 +204,19 @@ it('应用内修改会刷新保留的 Wiki，并保持当前章节', async () =>
   await go('/knowledge')
   await go('/wiki')
   expect(wrapper.get('.md-body').text()).toBe('第一次实验')
+  expect(wrapper.get('.wiki-backlinks a').text()).toBe('概览')
   expect(requestCount(wikiPath)).toBe(1)
 
   await go('/knowledge')
   wikiContent = '修改后的实验说明'
   await updateWikiPage(knowledgeId, '42', { content: wikiContent })
+  wikiOverviewContent = '修改后的概览'
+  await updateWikiPage(knowledgeId, '41', { content: wikiOverviewContent })
   await go('/wiki')
   expect(requestCount(wikiPath)).toBe(2)
   expect(wrapper.get('.tool-branch [aria-current="true"] .tool-row-name').text()).toBe('实验步骤')
   expect(wrapper.get('.md-body').text()).toBe('修改后的实验说明')
+  expect(wrapper.find('.wiki-backlinks').exists()).toBe(false)
 })
 
 it('仪表盘刷新已修改的知识库，快捷入口仍能在保留页打开新建弹窗', async () => {

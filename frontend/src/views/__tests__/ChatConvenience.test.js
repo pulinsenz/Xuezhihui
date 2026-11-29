@@ -8,20 +8,22 @@ import * as chatApi from '../../api/chat'
 import * as knowledgeApi from '../../api/knowledge'
 import { readInputDraft, writeInputDraft } from '../../utils/chatConvenience'
 
-vi.mock('vue-router', () => ({ useRoute: () => ({ params: {} }), useRouter: () => ({ replace: vi.fn() }) }))
+const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn(), resolve: vi.fn() }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ params: {} }), useRouter: () => router }))
 vi.mock('../../api/chat', () => ({ listSessions: vi.fn(), getSessionHistory: vi.fn(), deleteSession: vi.fn(), renameSession: vi.fn(), pinSession: vi.fn(), rateMessage: vi.fn() }))
-vi.mock('../../api/knowledge', () => ({ listMyKnowledge: vi.fn(), listDocs: vi.fn(), listKnowledgeQuestions: vi.fn() }))
+vi.mock('../../api/knowledge', () => ({ listMyKnowledge: vi.fn(), listDocs: vi.fn(), listKnowledgeQuestions: vi.fn(), listWikiPages: vi.fn() }))
 vi.mock('../../api/settings', () => ({ getSettings: vi.fn(async () => ({})) }))
 
 const inputStub = { props: ['modelValue'], emits: ['update:modelValue'], template: '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />' }
 const buttonStub = { template: '<button><slot /></button>' }
+const routerLinkStub = { props: ['to'], template: '<a :href="`/knowledge/${to.params.id}/wiki?page=${to.query.page}`"><slot /></a>' }
 let wrapper
 let chat
 let auth
 
 const mount = async () => {
   wrapper = shallowMount(ChatView, {
-    global: { renderStubDefaultSlot: true, stubs: { ElInput: inputStub, ElButton: buttonStub } },
+    global: { renderStubDefaultSlot: true, stubs: { ElInput: inputStub, ElButton: buttonStub, RouterLink: routerLinkStub } },
   })
   await flushPromises()
   return wrapper
@@ -39,12 +41,72 @@ beforeEach(() => {
   chatApi.listSessions.mockResolvedValue([{ session_id: 's1', title: '课程' }, { session_id: 's2', title: '作业' }])
   chatApi.getSessionHistory.mockResolvedValue([])
   knowledgeApi.listMyKnowledge.mockResolvedValue([{ id: 'k1', name: '课程库' }])
+  knowledgeApi.listDocs.mockResolvedValue([{ id: '12', name: 'ETag.md' }])
+  knowledgeApi.listWikiPages.mockResolvedValue([])
   knowledgeApi.listKnowledgeQuestions.mockResolvedValue(['如何考核？'])
+  router.resolve.mockImplementation(({ params, query }) => ({ href: `/knowledge/${params.id}/wiki?page=${query.page}` }))
   localStorage.setItem('chat_session_id', 's1')
 })
 afterEach(() => { wrapper?.unmount(); vi.unstubAllGlobals() })
 
 describe('对话界面功能', () => {
+  it('已保存的两种 Wiki 引用均直达原页，普通与失效引用保留片段', async () => {
+    const etagPageId = '2126545368953733121'
+    const validationPageId = '2126545369280888833'
+    knowledgeApi.listWikiPages.mockResolvedValue([
+      { id: etagPageId, title: 'ETag 资源版本标识', status: 'SUCCESS' },
+      { id: validationPageId, title: '缓存验证与条件请求实践', status: 'SUCCESS', vectorDocId: 'wiki-vector-1' },
+      { id: '13', title: '失败章节', status: 'FAILED', vectorDocId: 'wiki-failed' },
+    ])
+    chatApi.getSessionHistory.mockResolvedValue([{
+      role: 'assistant', knowledge_id: 'k1', content: '比对资源版本 [1, 4]，查看示例 [5] 与旧说明 [6][7]。代码 `[4]`。',
+      sources: [
+        { doc_id: `wiki-${etagPageId}`, cite_no: 1, text: 'ETag 摘要' },
+        { doc_id: 'wiki-vector-1', cite_no: 4, text: 'Wiki 正文片段' },
+        { doc_id: '12', cite_no: 5, text: '原始文档片段' },
+        { doc_id: 'wiki-removed', cite_no: 6, text: '已删除的 Wiki 片段' },
+        { doc_id: 'wiki-failed', cite_no: 7, text: '生成失败的 Wiki 片段' },
+      ],
+    }])
+    await mount()
+    expect(knowledgeApi.listWikiPages).toHaveBeenCalledExactlyOnceWith('k1', { silent: true })
+    const wikiLinks = wrapper.findAll('.msg-text a.cite')
+    expect(wikiLinks.map((link) => link.attributes('href'))).toEqual([
+      `/knowledge/k1/wiki?page=${etagPageId}`,
+      `/knowledge/k1/wiki?page=${validationPageId}`,
+    ])
+    expect(wrapper.get('.msg-text code').text()).toBe('[4]')
+    await wikiLinks[1].trigger('click')
+    expect(router.push).toHaveBeenCalledExactlyOnceWith({ name: 'KnowledgeWiki', params: { id: 'k1' }, query: { page: validationPageId } })
+    expect(wrapper.find('.refs-list-box').exists()).toBe(false)
+
+    await wrapper.get('.refs-title').trigger('click')
+    expect(wrapper.findAll('.refs-wiki').map((link) => link.attributes('href'))).toEqual(wikiLinks.map((link) => link.attributes('href')))
+    const documentRef = wrapper.get('[data-ref-no="5"]')
+    expect(documentRef.get('.refs-doc').text()).toBe('ETag.md')
+    expect(wrapper.get('[data-ref-no="6"]').text()).toContain('已删除的 Wiki 片段')
+    expect(wrapper.findAll('.msg-text span.cite').map((cite) => cite.text())).toEqual(['[5]', '[6]', '[7]'])
+    documentRef.element.scrollIntoView = vi.fn()
+    await wrapper.get('.msg-text span.cite').trigger('click')
+    expect(documentRef.element.scrollIntoView).toHaveBeenCalledOnce()
+    expect(router.push).toHaveBeenCalledOnce()
+  })
+
+  it('流式回答完成后从引用所属知识库解析 Wiki 原页', async () => {
+    const payload = { type: 'done', answer: '详见 [2]。', knowledge_id: 'k1',
+      sources: [{ doc_id: 'wiki-vector-2', knowledge_id: 'k2', cite_no: 2, text: 'Wiki 片段' }] }
+    knowledgeApi.listWikiPages.mockResolvedValue([{ id: '25', title: '条件请求', status: 'SUCCESS', vectorDocId: 'wiki-vector-2' }])
+    const read = vi.fn().mockResolvedValueOnce({ done: false,
+      value: new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`) }).mockResolvedValue({ done: true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read }) } }))
+    await mount()
+    await input().setValue('条件请求的规则')
+    await input().trigger('keydown.enter')
+    await flushPromises()
+    expect(knowledgeApi.listWikiPages).toHaveBeenCalledExactlyOnceWith('k2', { silent: true })
+    expect(wrapper.get('.msg-text a.cite').attributes('href')).toBe('/knowledge/k2/wiki?page=25')
+  })
+
   it('输入即时持久化，切换和重新挂载恢复各自草稿，退出清理', async () => {
     await mount()
     await input().setValue('课程问题')

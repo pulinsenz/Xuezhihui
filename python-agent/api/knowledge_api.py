@@ -158,13 +158,18 @@ def _parse(path: str, ext: str) -> str:
     return Path(path).read_bytes().decode("utf-8", errors="ignore")
 
 
-def process_vectorize(knowledge_id: str, doc_id: str, file_url: str, name: str) -> int:
+def process_vectorize(knowledge_id: str, doc_id: str, file_url: str, name: str, report_progress=None) -> int:
     """向量化入库核心逻辑（API 端点与消息队列 worker 共用）：
     读文件 → 分块 → BM25 + 向量双索引，返回 chunk 数"""
     text = _load_file(file_url, name)
     if not text.strip():
         raise VectorizeError(400, "文件内容为空")
-    chunk_count = runtime.retriever.add_document(knowledge_id, doc_id, text)
+    if report_progress:
+        report_progress("CHUNKING")
+        chunk_count = runtime.retriever.add_document(
+            knowledge_id, doc_id, text, on_chunked=lambda count: report_progress("INDEXING", total=count))
+    else:
+        chunk_count = runtime.retriever.add_document(knowledge_id, doc_id, text)
     agent_event(logger, "vectorized", knowledge_id=knowledge_id,
                 doc_id=doc_id, chunks=chunk_count)
     # 知识库内容变更：失效该库的答案缓存，防返回过时答案

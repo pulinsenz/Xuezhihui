@@ -21,14 +21,18 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.HashOperations;
-import org.springframework.data.redis.core.ListOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -54,7 +58,7 @@ class TaskServiceTest {
     @Mock
     private HashOperations<String, Object, Object> hashOps;
     @Mock
-    private ListOperations<String, String> listOps;
+    private ValueOperations<String, String> valueOps;
     @Mock
     private KnowledgeDocMapper knowledgeDocMapper;
     @Mock
@@ -71,7 +75,9 @@ class TaskServiceTest {
         ReflectionTestUtils.setField(taskService, "queueVectorize", "xzh:task:vectorize");
         // lenient：不同测试只用其中一个 mock，宽松处理未使用 stub
         lenient().when(stringRedisTemplate.opsForHash()).thenReturn(hashOps);
-        lenient().when(stringRedisTemplate.opsForList()).thenReturn(listOps);
+        lenient().when(stringRedisTemplate.opsForValue()).thenReturn(valueOps);
+        lenient().when(stringRedisTemplate.execute(any(RedisScript.class), any(), any(Object[].class)))
+                .thenReturn(1L);
 
         User user = new User();
         user.setId(1L);
@@ -89,16 +95,10 @@ class TaskServiceTest {
         String taskId = taskService.publishVectorize(5L, 100L, "/data/files/course.txt", "course.txt");
 
         assertNotNull(taskId, "应生成任务 id");
-        // 状态 Hash：PENDING + 归属用户
-        ArgumentCaptor<Map<String, String>> statusCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(hashOps).putAll(eq("xzh:task:" + taskId), statusCaptor.capture());
-        assertEquals("PENDING", statusCaptor.getValue().get("status"));
-        assertEquals("1", statusCaptor.getValue().get("user_id"));
-        // 过期时间
-        verify(stringRedisTemplate).expire(eq("xzh:task:" + taskId), any());
-        // 入队：file_url 经 presignedUrl 转换后传给 Python worker
+        JSONObject message = queuedVectorizeMessage(taskId);
+        assertEquals(taskId, message.getStr("task_id"));
+        assertEquals("100", message.getStr("doc_id"));
         verify(fileStorageService).presignedUrl("/data/files/course.txt", 7200);
-        verify(listOps).leftPush(eq("xzh:task:vectorize"), anyString());
     }
 
     @Test
@@ -109,9 +109,7 @@ class TaskServiceTest {
 
         String taskId = taskService.publishVectorize(5L, 100L, "/data/files/course.txt", "course.txt");
 
-        ArgumentCaptor<String> msgCaptor = ArgumentCaptor.forClass(String.class);
-        verify(listOps).leftPush(eq("xzh:task:vectorize"), msgCaptor.capture());
-        JSONObject msg = JSONUtil.parseObj(msgCaptor.getValue());
+        JSONObject msg = queuedVectorizeMessage(taskId);
         assertEquals("/data/files/course.txt", msg.getStr("file_url"));
         assertNotNull(taskId);
     }
@@ -126,12 +124,39 @@ class TaskServiceTest {
         String taskId = taskService.publishVectorize(5L, 100L,
                 "https://picture-1391878614.cos.ap-guangzhou.myqcloud.com/doc/202608/100/a.md", "a.md");
 
-        ArgumentCaptor<String> msgCaptor = ArgumentCaptor.forClass(String.class);
-        verify(listOps).leftPush(eq("xzh:task:vectorize"), msgCaptor.capture());
-        JSONObject msg = JSONUtil.parseObj(msgCaptor.getValue());
+        JSONObject msg = queuedVectorizeMessage(taskId);
         assertTrue(msg.getStr("file_url").startsWith("https://picture-1391878614.cos.ap-guangzhou.myqcloud.com/doc/202608/100/a.md?q-sign-algorithm="),
                 "COS 文档的任务消息应带签名 URL: " + msg.getStr("file_url"));
         assertNotNull(taskId);
+    }
+
+    private JSONObject queuedVectorizeMessage(String taskId) {
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(stringRedisTemplate).execute(any(RedisScript.class),
+                eq(List.of("xzh:task:" + taskId, "xzh:task:latest:vectorize:100", "xzh:task:vectorize")),
+                eq("vectorize"), anyString(), eq("1"), eq("86400"), message.capture(), eq(taskId), eq("xzh:task:"));
+        return JSONUtil.parseObj(message.getValue());
+    }
+
+    @Test
+    void getWikiProgress_readsOnlyProgressFromLatestTask() {
+        when(valueOps.get("xzh:task:latest:wiki:5")).thenReturn("w1");
+        when(hashOps.multiGet("xzh:task:w1", List.of("status", "stage", "completed", "total")))
+                .thenReturn(List.of("PROCESSING", "WRITING", "2", "5"));
+        var task = taskService.getWikiProgress(5L);
+        assertEquals("w1", task.taskId());
+        assertEquals("WRITING", task.stage());
+        assertEquals(2, task.completed());
+        assertEquals(5, task.total());
+        assertTrue(task.active());
+    }
+
+    @Test
+    void getWikiProgress_ignoresExpiredTaskHash() {
+        when(valueOps.get("xzh:task:latest:wiki:5")).thenReturn("w1");
+        when(hashOps.multiGet("xzh:task:w1", List.of("status", "stage", "completed", "total")))
+                .thenReturn(Arrays.asList(null, null, null, null));
+        assertNull(taskService.getWikiProgress(5L));
     }
 
     // ---------- 查询任务状态 ----------

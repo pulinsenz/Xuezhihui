@@ -1,15 +1,16 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { routeLocationKey, routerKey } from 'vue-router'
-import { getDocChunks, getKnowledge, getWikiPage, listDocs, listMyKnowledge, listWikiPages } from '../../api/knowledge'
+import { getDocChunks, getKnowledge, getWikiProgress, listDocs, listMyKnowledge, listWikiPages } from '../../api/knowledge'
 import KnowledgeRetrievalTest from '../../components/KnowledgeRetrievalTest.vue'
+import VectorTaskProgress from '../../components/VectorTaskProgress.vue'
 import KnowledgeToolView from '../KnowledgeToolView.vue'
 
 vi.mock('../../api/knowledge', async (importOriginal) => ({
   ...await importOriginal(),
   getDocChunks: vi.fn(),
   getKnowledge: vi.fn(),
-  getWikiPage: vi.fn(),
+  getWikiProgress: vi.fn(),
   listDocs: vi.fn(),
   listMyKnowledge: vi.fn(),
   listWikiPages: vi.fn(),
@@ -21,10 +22,12 @@ let wrapper
 
 afterEach(() => {
   wrapper?.unmount()
+  vi.useRealTimers()
   vi.resetAllMocks()
 })
 
 async function mountTool(tool) {
+  getWikiProgress.mockResolvedValue(null)
   listMyKnowledge.mockResolvedValue([
     { id: firstId, name: '课程资料' },
     { id: secondId, name: '实验记录' },
@@ -41,6 +44,7 @@ async function mountTool(tool) {
         RouterLink: true,
         KnowledgeChunks: false,
         KnowledgeToolDirectory: false,
+        VectorTaskProgress: false,
         WikiView: false,
         ElButton: false,
         ElDrawer: {
@@ -83,20 +87,17 @@ it('切换知识库时重建检索表单，保留知识库 ID 的精度', async 
 
 it('在知识库下展开 Wiki 章节，搜索并切换正文', async () => {
   const pages = [
-    { id: '41', title: '实验概览', sortOrder: 1, status: 'SUCCESS' },
-    { id: '42', title: '准备设备', sortOrder: 2, status: 'SUCCESS' },
+    { id: '41', title: '实验概览', sortOrder: 1, status: 'SUCCESS', content: '这是章节 41' },
+    { id: '42', title: '准备设备', sortOrder: 2, status: 'SUCCESS', content: '这是章节 42' },
   ]
   getKnowledge.mockResolvedValue({ name: '实验记录', isOwner: true })
   listDocs.mockResolvedValue([])
   listWikiPages.mockImplementation(async (id) => id === secondId ? pages : [])
-  getWikiPage.mockImplementation(async (_, id) => ({
-    ...pages.find((page) => page.id === id), content: '这是章节 ' + id,
-  }))
   await mountTool('wiki')
   await wrapper.findAll('.tool-library-list > li > button')[1].trigger('click')
   await vi.dynamicImportSettled()
   await flushPromises()
-  expect(listWikiPages).toHaveBeenCalledWith(secondId)
+  expect(listWikiPages).toHaveBeenCalledWith(secondId, { includeContent: true })
   expect(wrapper.get('.wiki-page h2').text()).toContain('实验记录')
   expect(wrapper.findComponent(KnowledgeRetrievalTest).exists()).toBe(false)
   expect(wrapper.find('.wiki-sidebar').exists()).toBe(false)
@@ -118,8 +119,8 @@ it('按文档分页查看切片，切换文档后忽略旧请求的迟到响应'
   const firstDoc = '2126146296831619084'
   const secondDoc = '2126146296831619085'
   const docs = [
-    { id: firstDoc, name: '课程大纲.md' },
-    { id: secondDoc, name: '实验步骤.txt' },
+    { id: firstDoc, name: '课程大纲.md', vectorStatus: 'SUCCESS' },
+    { id: secondDoc, name: '实验步骤.txt', vectorStatus: 'SUCCESS' },
   ]
   listDocs.mockImplementation(async (id) => id === secondId ? docs : [])
   let resolveFirstDoc
@@ -129,7 +130,7 @@ it('按文档分页查看切片，切换文档后忽略旧请求的迟到响应'
   await mountTool('chunks')
   await wrapper.findAll('.tool-library-list > li > button')[1].trigger('click')
   await flushPromises()
-  expect(listDocs).toHaveBeenCalledWith(secondId, 0, 'vectorized')
+  expect(listDocs).toHaveBeenCalledWith(secondId, 0, 'all', { includeProgress: true, silent: false })
 
   expect(getDocChunks).toHaveBeenCalledWith(secondId, firstDoc)
   expect(wrapper.text()).toContain('正在读取切片')
@@ -155,4 +156,26 @@ it('按文档分页查看切片，切换文档后忽略旧请求的迟到响应'
   await wrapper.get('[role="dialog"] .doc-list button').trigger('click')
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   expect(wrapper.get('.tool-work h3').text()).toBe('实验步骤.txt')
+})
+
+it('切片工具打开时恢复处理中任务，完成后可立即查看切片', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const doc = { id: '41', name: '课程大纲.md', vectorStatus: 'PENDING' }
+  listDocs
+    .mockResolvedValueOnce([{ ...doc, vectorProgress: { taskId: '101', status: 'PENDING' } }])
+    .mockResolvedValueOnce([{ ...doc, vectorProgress: { taskId: '101', status: 'PROCESSING', stage: 'INDEXING', total: 1 } }])
+    .mockResolvedValueOnce([{ ...doc, vectorStatus: 'SUCCESS' }])
+  getDocChunks.mockResolvedValue(['课程大纲正文'])
+
+  await mountTool('chunks')
+  expect(wrapper.get('.chunk-progress-list').text()).toContain('等待切片')
+  expect(getDocChunks).not.toHaveBeenCalled()
+
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(wrapper.get('.chunk-progress-list').text()).toContain('正在入库 · 1 个切片')
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(wrapper.find('.chunk-progress-list').exists()).toBe(false)
+  expect(wrapper.get('.chunk p').text()).toBe('课程大纲正文')
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(listDocs).toHaveBeenCalledTimes(3)
 })

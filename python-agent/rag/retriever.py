@@ -55,9 +55,11 @@ class HybridRetriever:
         self._dirty: set[str] = set()
         self._bm25_lock = Lock()
 
-    def add_document(self, knowledge_id, doc_id, text: str):
+    def add_document(self, knowledge_id, doc_id, text: str, *, on_chunked=None):
         """分块 + 向量入库（幂等：同 doc_id 向量被覆盖）；BM25 延迟到下次检索重建"""
         chunks = self.chunker.split(text)
+        if on_chunked:
+            on_chunked(len(chunks))
         self.vector_store.add_document(knowledge_id, doc_id, text, chunks)
         with self._bm25_lock:
             self._dirty.add(str(knowledge_id))

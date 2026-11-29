@@ -295,8 +295,9 @@ public class KnowledgeController {
     @GetMapping("/{id}/docs")
     public Result<List<KnowledgeDocVO>> docs(@PathVariable Long id,
                                              @RequestParam(required = false) Integer deleted,
-                                             @RequestParam(required = false) String category) {
-        return Result.success(knowledgeService.listDocs(id, deleted, category));
+                                             @RequestParam(required = false) String category,
+                                             @RequestParam(defaultValue = "false") boolean includeProgress) {
+        return Result.success(knowledgeService.listDocs(id, deleted, category, includeProgress));
     }
 
     /**

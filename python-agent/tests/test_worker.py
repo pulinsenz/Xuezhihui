@@ -22,9 +22,13 @@ class FakeTaskStore:
 
     def __init__(self):
         self.calls = []
+        self.progress = []
 
     def update_status(self, task_id, status, message=None, **extra):
         self.calls.append({"task_id": task_id, "status": status, "message": message, "extra": extra})
+
+    def update_progress(self, task_id, stage, completed=None, total=None):
+        self.progress.append((task_id, stage, completed, total))
 
     def brpop(self, queue, timeout=5):
         return None
@@ -40,14 +44,28 @@ def _task(**overrides):
 def test_handle_success_updatesStatusAndCallbacks(monkeypatch):
     store = FakeTaskStore()
     worker = VectorizeWorker(store)
-    monkeypatch.setattr("worker.vectorize_worker.process_vectorize", lambda *a, **k: 3)
+    def vectorize(*args, report_progress):
+        report_progress("CHUNKING")
+        report_progress("INDEXING", total=3)
+        return 3
+
+    monkeypatch.setattr("worker.vectorize_worker.process_vectorize", vectorize)
     callbacks = []
-    worker._callback_java = lambda doc_id, status, err: callbacks.append((doc_id, status))
+
+    def save(doc_id, status, err):
+        assert store.calls[-1]["status"] == "PROCESSING"
+        callbacks.append((doc_id, status))
+        return True
+
+    worker._callback_java = save
 
     worker._handle(_task())
 
     statuses = [c["status"] for c in store.calls]
     assert statuses == ["PROCESSING", "SUCCESS"], f"状态应 PROCESSING→SUCCESS，实际 {statuses}"
+    assert store.progress == [
+        ("t1", "CHUNKING", None, None), ("t1", "INDEXING", None, 3), ("t1", "SAVING", None, None),
+    ]
     assert callbacks == [("d1", "SUCCESS")], "成功后应回调 Java 回写 MySQL"
 
 
@@ -106,17 +124,21 @@ class FakeHttpClient:
         return FakeResp()
 
 
+class FakeResp:
+    status_code = 200
+
+    def json(self):
+        return {"code": 0}
+
+
 def test_callback_java_sends_token(monkeypatch):
     monkeypatch.setattr(settings, "java_token", "t")
     monkeypatch.setattr(settings, "java_base_url", "http://java:8123/api")
     captured = {}
 
-    class FakeResp:
-        status_code = 200
-
     monkeypatch.setattr("worker.vectorize_worker.get_shared_client",
                         lambda: FakeHttpClient(captured))
-    VectorizeWorker(FakeTaskStore())._callback_java("d1", "SUCCESS", None)
+    assert VectorizeWorker(FakeTaskStore())._callback_java("d1", "SUCCESS", None)
 
     assert captured["url"] == "http://java:8123/api/internal/agent/vector-callback"
     assert captured["json"] == {"doc_id": "d1", "status": "SUCCESS"}
@@ -129,9 +151,6 @@ def test_callback_java_with_error_msg(monkeypatch):
     monkeypatch.setattr(settings, "java_token", "t")
     monkeypatch.setattr(settings, "java_base_url", "http://java:8123/api")
     captured = {}
-
-    class FakeResp:
-        status_code = 200
 
     monkeypatch.setattr("worker.vectorize_worker.get_shared_client",
                         lambda: FakeHttpClient(captured))

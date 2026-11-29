@@ -124,6 +124,8 @@ public interface KnowledgeService {
      */
     List<KnowledgeDocVO> listDocs(Long knowledgeId, Integer deleted, String category);
 
+    List<KnowledgeDocVO> listDocs(Long knowledgeId, Integer deleted, String category, boolean includeProgress);
+
     /**
      * 获取当前用户可查看的文档（校验知识库可查看 + 文档属于该知识库），供「打开/下载」取原始文件
      */

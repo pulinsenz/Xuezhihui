@@ -2,6 +2,7 @@ package com.agent.rag.service;
 
 import com.agent.rag.dto.req.WikiCallbackRequest;
 import com.agent.rag.dto.req.WikiUpdateRequest;
+import com.agent.rag.dto.resp.TaskProgressVO;
 import com.agent.rag.dto.resp.WikiPageVO;
 
 import java.util.List;
@@ -16,13 +17,17 @@ public interface WikiService {
     /**
      * 生成（或重新生成）知识库 Wiki：提交异步任务，返回任务 id 供前端轮询。
      * 生成成功后整体替换旧 Wiki；失败则旧 Wiki 保留可见。
+     *
+     * @return 任务 id；同一知识库已有任务排队或运行时返回 null
      */
     String generateWiki(Long knowledgeId);
 
+    TaskProgressVO getGenerationProgress(Long knowledgeId);
+
     /**
-     * Wiki 页面列表（不含正文），按 sortOrder 升序
+     * Wiki 页面列表按 sortOrder 升序，可同时返回正文
      */
-    List<WikiPageVO> listPages(Long knowledgeId);
+    List<WikiPageVO> listPages(Long knowledgeId, boolean includeContent);
 
     /**
      * 单页详情（含 Markdown 正文）

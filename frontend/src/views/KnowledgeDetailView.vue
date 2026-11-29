@@ -36,7 +36,7 @@
 
       <!-- 操作区：弹性收拢防溢出 -->
       <div class="actions">
-        <el-button :icon="Refresh" @click="loadDocs">刷新</el-button>
+        <el-button :icon="Refresh" @click="loadDocs()">刷新</el-button>
         <el-button v-if="knowledge" :icon="Search" @click="showRetrievalTest = true">检索测试</el-button>
         <el-button type="warning" plain :icon="MagicStick" @click="goWiki">AI Wiki</el-button>
         <template v-if="!isOwner && !isMember">
@@ -144,6 +144,7 @@
       <div v-else class="table-wrapper">
         <el-table
           :data="docs"
+            row-key="id"
           stripe
           class="doc-table"
           @selection-change="handleSelectionChange"
@@ -169,10 +170,14 @@
           <el-table-column label="大小" width="100">
             <template #default="{ row }">{{ formatSize(row.fileSize) }}</template>
           </el-table-column>
-          <el-table-column label="向量化状态" width="130">
+          <el-table-column label="切片与入库" min-width="160">
             <template #default="{ row }">
+              <VectorTaskProgress
+                v-if="row.vectorProgress && (isTaskActive(row.vectorProgress) || row.vectorStatus !== 'FAILED')"
+                :task="row.vectorProgress"
+              />
               <el-tooltip
-                v-if="row.vectorStatus === 'FAILED'"
+                v-else-if="row.vectorStatus === 'FAILED'"
                 :content="row.errorMsg || '向量化失败'"
                 placement="top"
               >
@@ -217,7 +222,7 @@
                     @click="handleRemoveVector(row)"
                   >移出</el-button>
                   <el-button
-                    v-else-if="['SKIPPED', 'FAILED', 'PENDING', 'REMOVED'].includes(row.vectorStatus)"
+                    v-else-if="!isTaskActive(row.vectorProgress) && ['SKIPPED', 'FAILED', 'PENDING', 'REMOVED'].includes(row.vectorStatus)"
                     size="small"
                     type="primary"
                     :loading="busyIds.includes(row.id)"
@@ -320,7 +325,8 @@
 <script setup>
 import KnowledgeQuestions from '../components/KnowledgeQuestions.vue'
 import KnowledgeRetrievalTest from '../components/KnowledgeRetrievalTest.vue'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import VectorTaskProgress from '../components/VectorTaskProgress.vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -351,7 +357,6 @@ import {
   favoriteKnowledge,
   getDocChunks,
   getKnowledge,
-  getTask,
   listDocs,
   listMembers,
   purgeDoc,
@@ -364,6 +369,7 @@ import {
   uploadDoc,
 } from '../api/knowledge'
 import { markKnowledgeChanged } from '../utils/tabRefresh'
+import { isTaskActive, useTaskPolling } from '../utils/taskProgress'
 
 const route = useRoute()
 const router = useRouter()
@@ -383,8 +389,6 @@ const categoryOptions = [
   { label: '未入库', value: 'unvectorized' },
 ]
 const uploadRef = ref(null)
-const pollTimers = new Set()
-let pollTimer = null
 
 const isOwner = computed(() => knowledge.value?.isOwner === true)
 const isMember = computed(() => knowledge.value?.isMember === true)
@@ -408,14 +412,42 @@ const chunkLoading = ref(false)
 const chunkDocName = ref('')
 const chunks = ref([])
 
-const loadDocs = async () => {
-  loading.value = true
+let docsRequest = 0
+let disposed = false
+let inactive = false
+const loadDocs = async (quiet = false) => {
+  if (disposed) return
+  const request = ++docsRequest
+  if (!quiet) loading.value = true
   try {
-    docs.value = await listDocs(knowledgeId, 0, category.value)
+    const result = await listDocs(knowledgeId, 0, category.value, { includeProgress: true, silent: quiet })
+    if (disposed || request !== docsRequest) return
+    const currentTasks = new Set(result.filter((doc) => isTaskActive(doc.vectorProgress)).map((doc) => doc.vectorProgress.taskId))
+    if (quiet && docs.value.some((doc) => isTaskActive(doc.vectorProgress) && !currentTasks.has(doc.vectorProgress.taskId))) {
+      markKnowledgeChanged('docs')
+    }
+    if (!quiet) {
+      docs.value = result
+    } else {
+      const previous = new Map(docs.value.map((doc) => [doc.id, doc]))
+      const updated = result.map((doc) => {
+        const existing = previous.get(doc.id)
+        if (!existing) return doc
+        if (JSON.stringify(existing) !== JSON.stringify(doc)) Object.assign(existing, doc, { vectorProgress: doc.vectorProgress })
+        return existing
+      })
+      if (updated.length !== docs.value.length || updated.some((doc, i) => doc !== docs.value[i])) {
+        docs.value = updated
+      }
+    }
+  } catch {
+    // 轮询失败时保留上次读到的进度，下轮继续查询。
   } finally {
-    loading.value = false
+    if (request === docsRequest && !disposed) loading.value = false
   }
 }
+
+useTaskPolling(() => docs.value.some((doc) => isTaskActive(doc.vectorProgress)), () => loadDocs(true))
 
 const loadKnowledge = async () => {
   knowledge.value = await getKnowledge(knowledgeId)
@@ -541,13 +573,11 @@ const handleUpload = async (e) => {
   let ok = 0
   let duplicate = 0
   let failed = 0
-  const taskIds = []
   try {
     for (const file of files) {
       try {
         const taskId = await uploadDoc(knowledgeId, file)
         if (taskId) {
-          taskIds.push(taskId)
           ok++
         } else {
           duplicate++
@@ -558,6 +588,7 @@ const handleUpload = async (e) => {
       }
     }
     if (ok || duplicate) {
+      if (ok && category.value === 'vectorized') category.value = 'all'
       await loadDocs()
     }
     if (files.length > 1) {
@@ -577,49 +608,17 @@ const handleUpload = async (e) => {
     } else if (ok) {
       ElMessage.success('上传成功，正在向量化...')
     }
-    pollUploadTasks(taskIds)
   } finally {
     uploading.value = false
   }
 }
 
-const pollUploadTasks = (taskIds) => {
-  if (!taskIds.length) return
-  pollTasks(taskIds).then(async (failedMessages) => {
-    await loadDocs()
-    if (failedMessages.length) {
-      ElMessage.warning(failedMessages.length + ' 个文档向量化失败，请查看文档状态')
-    } else {
-      ElMessage.success('向量化完成，已可检索')
-    }
-  })
-}
-
 const handleReVectorize = async (row) => {
   busyIds.value = [...busyIds.value, row.id]
   try {
-    const taskId = await reVectorizeDoc(knowledgeId, row.id)
+    await reVectorizeDoc(knowledgeId, row.id)
     ElMessage.success('已提交，正在向量化...')
-    clearInterval(pollTimer)
-    pollTimer = setInterval(async () => {
-      try {
-        const task = await getTask(taskId)
-        const done = task?.status === 'SUCCESS' || task?.status === 'FAILED'
-        if (done) {
-          clearInterval(pollTimer)
-          if (task.status === 'SUCCESS') markKnowledgeChanged('docs')
-          await loadDocs()
-          if (task.status === 'FAILED') {
-            ElMessage.warning('向量化失败：' + (task.message || '未知原因'))
-          } else {
-            ElMessage.success('向量化完成，已可检索')
-          }
-        }
-      } catch (err) {
-        clearInterval(pollTimer)
-        await loadDocs()
-      }
-    }, 1000)
+    await loadDocs(true)
   } catch (err) {
     // 错误已由拦截器提示
   } finally {
@@ -680,8 +679,11 @@ const handleBatchDelete = async () => {
 }
 
 const handleBatchVectorize = async () => {
-  const ids = selectedRows.value.map((r) => r.id)
-  if (!ids.length) return
+  const ids = selectedRows.value.filter((row) => !isTaskActive(row.vectorProgress)).map((row) => row.id)
+  if (!ids.length) {
+    ElMessage.info('所选文档正在处理')
+    return
+  }
   await ElMessageBox.confirm(
     '确定为选中的 ' + ids.length + ' 个文档提交入库吗？（已入库的会自动跳过）',
     '批量入库',
@@ -694,41 +696,8 @@ const handleBatchVectorize = async () => {
     return
   }
   ElMessage.success('已提交 ' + taskIds.length + ' 个文档入库，正在向量化...')
-  const failed = await pollTasks(taskIds)
-  await loadDocs()
-  if (failed.length) {
-    ElMessage.warning(failed.length + ' 个文档向量化失败，请查看文档状态')
-  } else {
-    ElMessage.success('批量入库完成')
-  }
+  await loadDocs(true)
 }
-
-const pollTasks = (taskIds) =>
-  new Promise((resolve) => {
-    const remaining = new Set(taskIds)
-    const failed = []
-    const timer = setInterval(async () => {
-      for (const id of [...remaining]) {
-        try {
-          const task = await getTask(id)
-          if ((task?.status === 'SUCCESS' || task?.status === 'FAILED') && remaining.delete(id)) {
-            if (task.status === 'FAILED')
-              failed.push(task.message || '未知原因')
-            else
-              markKnowledgeChanged('docs')
-          }
-        } catch {
-          remaining.delete(id)
-        }
-      }
-      if (remaining.size === 0) {
-        clearInterval(timer)
-        pollTimers.delete(timer)
-        resolve(failed)
-      }
-    }, 1000)
-    pollTimers.add(timer)
-  })
 
 const blobErrorMessage = async (blob) => {
   if (!(blob instanceof Blob) || !blob.type.includes('application/json')) return null
@@ -760,6 +729,10 @@ const handleDownloadDoc = async (row) => {
 }
 
 const handleViewChunks = async (row) => {
+  if (isTaskActive(row.vectorProgress)) {
+    ElMessage.info('文档正在处理，进度见「切片与入库」')
+    return
+  }
   if (row.vectorStatus !== 'SUCCESS') {
     ElMessage.info('该文档未入库，暂无切片数据')
     return
@@ -786,7 +759,9 @@ const formatSize = (bytes) => {
 }
 
 const goBack = () => {
-  if (router.options.history.state.back) {
+  const { back } = router.options.history.state
+  const previous = back ? router.resolve(back) : null
+  if (previous && !(previous.name === 'KnowledgeWiki' && previous.params.id === knowledgeId)) {
     router.back()
   } else {
     const fromMine = route.query.from === 'mine' || isOwner.value || isMember.value
@@ -795,18 +770,23 @@ const goBack = () => {
 }
 
 const goWiki = () => {
-  router.push(`/knowledge/${knowledgeId}/wiki`)
+  router.push({
+    name: 'KnowledgeWiki',
+    params: { id: knowledgeId },
+    state: { wikiDetailBackSteps: 1 },
+  })
 }
 
 onMounted(() => {
   loadKnowledge()
   loadDocs()
 })
-onBeforeUnmount(() => {
-  clearInterval(pollTimer)
-  pollTimers.forEach(clearInterval)
-  pollTimers.clear()
+onDeactivated(() => { inactive = true })
+onActivated(() => {
+  if (inactive) loadDocs(true)
+  inactive = false
 })
+onBeforeUnmount(() => { disposed = true })
 </script>
 
 <style scoped>

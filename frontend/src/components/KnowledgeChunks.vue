@@ -5,6 +5,16 @@
       <p v-if="!docsLoading && !docsFailed" class="tool-meta">{{ docs.length }} 份已入库文档</p>
     </header>
 
+    <section v-if="progressDocs.length" class="tool-section" aria-labelledby="chunk-progress-heading">
+      <div class="tool-section-heading"><h3 id="chunk-progress-heading">切片进度</h3></div>
+      <ul class="chunk-progress-list" role="list">
+        <li v-for="doc in progressDocs" :key="doc.id">
+          <span>{{ doc.name }}</span>
+          <VectorTaskProgress :task="doc.vectorProgress" />
+        </li>
+      </ul>
+    </section>
+
     <section class="tool-section" aria-labelledby="chunk-heading">
       <div class="tool-section-heading">
         <h3 id="chunk-heading">{{ selectedDoc?.name || '切片正文' }}</h3>
@@ -48,14 +58,18 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { getDocChunks, listDocs } from '../api/knowledge'
-import { useTabRefresh } from '../utils/tabRefresh'
+import { markKnowledgeChanged, useTabRefresh } from '../utils/tabRefresh'
+import { isTaskActive, useTaskPolling } from '../utils/taskProgress'
+import VectorTaskProgress from './VectorTaskProgress.vue'
 
 const props = defineProps({
   knowledgeId: { type: String, required: true },
   knowledgeName: { type: String, required: true },
 })
 
-const docs = ref([])
+const documents = ref([])
+const docs = computed(() => documents.value.filter((doc) => doc.vectorStatus === 'SUCCESS'))
+const progressDocs = computed(() => documents.value.filter((doc) => doc.vectorProgress))
 const docsLoading = ref(true)
 const docsFailed = ref(false)
 const docId = ref('')
@@ -74,15 +88,18 @@ let chunkRequest = 0
 
 const loadDocs = useTabRefresh(async (quiet, isCurrent) => {
   const selectedDoc = docId.value
+  const wasProcessing = progressDocs.value.some((doc) => isTaskActive(doc.vectorProgress))
   docsLoading.value = !quiet
   docsFailed.value = false
   try {
-    const result = await listDocs(props.knowledgeId, 0, 'vectorized')
+    const result = await listDocs(props.knowledgeId, 0, 'all', { includeProgress: true, silent: quiet })
     if (!isCurrent()) return
-    docs.value = result
-    if (!result.some((doc) => String(doc.id) === docId.value)) {
-      docId.value = result.length ? String(result[0].id) : ''
-    } else if (quiet && selectedDoc && selectedDoc === docId.value && !chunksLoading.value) {
+    const previousIds = new Set(docs.value.map((doc) => doc.id))
+    documents.value = result
+    if (wasProcessing && docs.value.some((doc) => !previousIds.has(doc.id))) markKnowledgeChanged('docs')
+    if (!docs.value.some((doc) => String(doc.id) === docId.value)) {
+      docId.value = docs.value.length ? String(docs.value[0].id) : ''
+    } else if (quiet && !wasProcessing && selectedDoc && selectedDoc === docId.value && !chunksLoading.value) {
       return await loadChunks(selectedDoc, true, isCurrent)
     }
   } catch {
@@ -92,6 +109,8 @@ const loadDocs = useTabRefresh(async (quiet, isCurrent) => {
     if (isCurrent()) docsLoading.value = false
   }
 }, ['docs'])
+
+useTaskPolling(() => progressDocs.value.some((doc) => isTaskActive(doc.vectorProgress)), () => loadDocs(true))
 
 const loadChunks = async (id, quiet, isCurrent = () => true) => {
   const requestId = ++chunkRequest
@@ -144,6 +163,22 @@ onMounted(loadDocs)
 </script>
 
 <style scoped>
+.chunk-progress-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  font-size: var(--text-body);
+}
+
+.chunk-progress-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+
 .status-actions {
   display: flex;
   flex-wrap: wrap;

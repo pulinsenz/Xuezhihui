@@ -116,15 +116,25 @@ class WikiServiceTest {
         when(knowledgeService.getViewableKnowledge(5L)).thenReturn(new Knowledge());
         // 服务层信任 SQL 的 ORDER BY sortOrder（查询里 orderByAsc），mock 按 DB 返回顺序给
         WikiPage p1 = page(1L, 5L, "总览", "正文一", 1);
+        p1.setVectorDocId("wiki-legacy-vector-id");
         WikiPage p2 = page(2L, 5L, "详解", "正文二", 2);
         when(wikiPageMapper.selectList(any())).thenReturn(List.of(p1, p2));
 
-        List<WikiPageVO> vos = wikiService.listPages(5L);
+        List<WikiPageVO> vos = wikiService.listPages(5L, false);
 
         assertEquals(2, vos.size());
         assertEquals(1, vos.get(0).getSortOrder());
         assertEquals("总览", vos.get(0).getTitle());
+        assertEquals("wiki-legacy-vector-id", vos.get(0).getVectorDocId());
         assertNull(vos.get(0).getContent(), "列表接口不应携带正文");
+    }
+
+    @Test
+    void listPages_includesContentWhenRequested() {
+        when(wikiPageMapper.selectList(any())).thenReturn(List.of(page(1L, 5L, "总览", "正文", 1)));
+
+        assertEquals("正文", wikiService.listPages(5L, true).get(0).getContent());
+        verify(knowledgeService).getViewableKnowledge(5L);
     }
 
     @Test

@@ -13,6 +13,7 @@ import com.agent.rag.dto.req.KnowledgeUpdateRequest;
 import com.agent.rag.dto.req.MemberInviteRequest;
 import com.agent.rag.dto.req.RetrievalTestRequest;
 import com.agent.rag.dto.resp.KnowledgeDocVO;
+import com.agent.rag.dto.resp.TaskProgressVO;
 import com.agent.rag.dto.resp.KnowledgeInvitationVO;
 import com.agent.rag.dto.resp.MemberVO;
 import com.agent.rag.dto.resp.RetrievalTestVO;
@@ -604,6 +605,11 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     @Override
     public List<KnowledgeDocVO> listDocs(Long knowledgeId, Integer deleted, String category) {
+        return listDocs(knowledgeId, deleted, category, false);
+    }
+
+    @Override
+    public List<KnowledgeDocVO> listDocs(Long knowledgeId, Integer deleted, String category, boolean includeProgress) {
         Knowledge knowledge = getViewableKnowledge(knowledgeId);
         Long userId = UserContext.getUser().getId();
         // 外部查看者（非作者/协作者）只读：强制只看正常文档，避免看到已删除记录
@@ -616,7 +622,22 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             effectiveDeleted = 0;
         }
         List<KnowledgeDoc> docs = knowledgeDocMapper.selectDocsByFilter(knowledgeId, effectiveDeleted, category);
-        return docs.stream().map(KnowledgeDocVO::from).toList();
+        List<KnowledgeDocVO> result = docs.stream().map(KnowledgeDocVO::from).toList();
+        if (includeProgress && manageable) {
+            List<Long> docIds = result.stream()
+                    .filter(doc -> Integer.valueOf(0).equals(doc.getIsDelete()))
+                    .filter(doc -> !VectorStatus.SUCCESS.name().equals(doc.getVectorStatus()))
+                    .map(KnowledgeDocVO::getId)
+                    .toList();
+            Map<Long, TaskProgressVO> progress = taskService.getVectorizeProgress(docIds);
+            for (KnowledgeDocVO doc : result) {
+                TaskProgressVO task = progress.get(doc.getId());
+                if (task != null && (task.active() || "FAILED".equals(task.status()))) {
+                    doc.setVectorProgress(task);
+                }
+            }
+        }
+        return result;
     }
 
     @Override

@@ -4,7 +4,7 @@
 """
 import threading
 import time
-
+from functools import partial
 
 from api.knowledge_api import process_vectorize
 from config import settings
@@ -49,27 +49,32 @@ class VectorizeWorker:
         doc_id = task.get("doc_id")
         file_url = task.get("file_url", "")
         name = task.get("name", "")
-        self.task_store.update_status(task_id, "PROCESSING", finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        self.task_store.update_status(task_id, "PROCESSING", stage="READING_DOCUMENT")
         agent_event(logger, "task_started", task_id=task_id, doc_id=doc_id)
+        report_progress = partial(self.task_store.update_progress, task_id)
         try:
-            process_vectorize(knowledge_id, doc_id, file_url, name)
-            self.task_store.update_status(task_id, "SUCCESS",
-                                          finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
-            self._callback_java(doc_id, "SUCCESS", None)
-            agent_event(logger, "task_success", task_id=task_id, doc_id=doc_id)
+            process_vectorize(knowledge_id, doc_id, file_url, name, report_progress=report_progress)
         except Exception as e:
             msg = str(e)[:500]
             logger.error("向量化任务失败: task_id=%s, error=%s", task_id, msg)
+            self._callback_java(doc_id, "FAILED", msg)
             self.task_store.update_status(task_id, "FAILED", message=msg,
                                           finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
-            self._callback_java(doc_id, "FAILED", msg)
             agent_event(logger, "task_failed", task_id=task_id, doc_id=doc_id, error=msg)
+            return
 
-    def _callback_java(self, doc_id, status: str, error_msg: str):
+        report_progress("SAVING")
+        saved = self._callback_java(doc_id, "SUCCESS", None)
+        self.task_store.update_status(task_id, "SUCCESS" if saved else "FAILED",
+                                      message=None if saved else "未能确认入库结果，请刷新文档状态",
+                                      finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        agent_event(logger, "task_success" if saved else "task_failed", task_id=task_id, doc_id=doc_id)
+
+    def _callback_java(self, doc_id, status: str, error_msg: str) -> bool:
         """回写 Java：更新 MySQL 文档向量化状态（Python 不直连 MySQL）"""
         if not settings.java_token:
             logger.warning("JAVA_TOKEN 未配置，任务结果无法回写 Java")
-            return
+            return False
         url = f"{settings.java_base_url.rstrip('/')}/internal/agent/vector-callback"
         body = {"doc_id": str(doc_id), "status": status}
         if error_msg:
@@ -78,7 +83,9 @@ class VectorizeWorker:
             # trust_env=False：内部回调直连，避开 Windows 系统代理（踩坑见 改错.md）；复用共享连接池
             resp = get_shared_client().post(url, json=body,
                                             headers={"X-Agent-Token": settings.java_token}, timeout=5)
-            if resp.status_code != 200:
-                logger.warning("任务结果回写失败: status=%s", resp.status_code)
+            if resp.status_code == 200 and resp.json().get("code") == 0:
+                return True
+            logger.warning("任务结果回写失败: doc_id=%s, status=%s", doc_id, resp.status_code)
         except Exception as e:
             logger.warning("任务结果回写异常: %s", e)
+        return False

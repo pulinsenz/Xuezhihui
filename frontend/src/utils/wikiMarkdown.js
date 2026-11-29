@@ -2,6 +2,24 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 
 export function renderWikiMarkdown(content, pages, currentId, pageHref) {
+  return resolveWikiMarkdown(content, pages, currentId, pageHref).body.innerHTML
+}
+
+export function buildWikiBacklinks(pages) {
+  const backlinks = new Map()
+  for (const page of pages) {
+    if (!page.content || page.status === 'FAILED') continue
+    const { linked } = resolveWikiMarkdown(page.content, pages, page.id)
+    for (const targetId of linked) {
+      const sources = backlinks.get(targetId) ?? []
+      sources.push(page)
+      backlinks.set(targetId, sources)
+    }
+  }
+  return backlinks
+}
+
+function resolveWikiMarkdown(content, pages, currentId, pageHref) {
   const body = DOMPurify.sanitize(marked.parse(content), {
     RETURN_DOM: true,
     FORBID_ATTR: ['data-wiki-page'],
@@ -20,7 +38,7 @@ export function renderWikiMarkdown(content, pages, currentId, pageHref) {
   const createLink = (page, ...children) => {
     const id = String(page.id)
     const link = doc.createElement('a')
-    link.href = pageHref(id)
+    if (pageHref) link.href = pageHref(id)
     link.dataset.wikiPage = id
     link.append(...children)
     linked.add(id)
@@ -39,7 +57,7 @@ export function renderWikiMarkdown(content, pages, currentId, pageHref) {
     linkTitleMentions(body, pagesByTitle, linked, createLink)
   }
   for (const link of unavailableLinks) link.replaceWith(...link.childNodes)
-  return body.innerHTML
+  return { body, linked }
 }
 
 function linkTitleMentions(body, pagesByTitle, linked, createLink) {

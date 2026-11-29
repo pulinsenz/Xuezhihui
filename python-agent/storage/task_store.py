@@ -10,7 +10,10 @@ from typing import Optional
 
 import redis
 
+from utils.logger_util import get_logger
+
 PREFIX_TASK = "xzh:task:"
+logger = get_logger("task_store")
 
 
 class TaskStore:
@@ -42,7 +45,7 @@ class TaskStore:
         """更新任务状态（Redis Hash），message 截断防撑爆。
         注意：本机 Redis 为 3.2（老 Windows 版），HSET 只支持单字段
         （多字段 HSET 是 Redis 4.0+ 才支持，会报 wrong number of arguments），
-        因此逐字段写；Java 侧 putAll 走 HMSET 兼容老版本。
+        因此在事务里逐字段写，确保轮询读不到更新一半的状态。
         """
         mapping = {"status": status}
         if message is not None:
@@ -50,10 +53,30 @@ class TaskStore:
         if extra:
             mapping.update(extra)
         key = PREFIX_TASK + task_id
-        for field, value in mapping.items():
-            self.client.hset(key, field, value)
-        # 终态也保留可查（前端轮询），24h 后自动清理，防止 Hash 无 TTL 永久堆积
-        self.client.expire(key, 3600 * 24)
+        with self.client.pipeline() as pipe:
+            for field, value in mapping.items():
+                pipe.hset(key, field, value)
+            # 终态也保留可查（前端轮询），24h 后自动清理。
+            pipe.expire(key, 3600 * 24)
+            pipe.execute()
+
+    def update_progress(self, task_id: str, stage: str, completed: int = None, total: int = None) -> None:
+        key = PREFIX_TASK + task_id
+        try:
+            with self.client.pipeline() as pipe:
+                pipe.hset(key, "stage", stage)
+                if total is None:
+                    pipe.hdel(key, "completed", "total")
+                else:
+                    pipe.hset(key, "total", total)
+                    if completed is None:
+                        pipe.hdel(key, "completed")
+                    else:
+                        pipe.hset(key, "completed", completed)
+                pipe.expire(key, 3600 * 24)
+                pipe.execute()
+        except redis.RedisError:
+            logger.warning("任务进度写入失败: task_id=%s, stage=%s", task_id, stage, exc_info=True)
 
     def get_task(self, task_id: str) -> Optional[dict]:
         return self.client.hgetall(PREFIX_TASK + task_id) or None

@@ -15,8 +15,8 @@ md.use({
     text(token) {
       if (token.tokens?.length) return false
       return String(token.text ?? '').replace(
-        /\[(\d+)\]/g,
-        '<span class="cite">[$1]</span>'
+        /\[(\d+(?:\s*[,，、;；]\s*\d+)*)\]/g,
+        (_, numbers) => numbers.replace(/\d+/g, (no) => `<span class="cite">[${no}]</span>`),
       )
     },
   },
@@ -30,6 +30,24 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 })
 
-export function renderMarkdown(text) {
-  return DOMPurify.sanitize(md.parse(text || '', { async: false }))
+export function renderMarkdown(text, wikiLinks) {
+  const html = md.parse(text || '', { async: false })
+  const options = { FORBID_ATTR: ['data-wiki-citation'] }
+  if (!wikiLinks?.size) return DOMPurify.sanitize(html, options)
+
+  const body = DOMPurify.sanitize(html, { ...options, RETURN_DOM: true })
+  for (const marker of body.querySelectorAll('span.cite')) {
+    const no = marker.textContent.match(/^\[(\d+)\]$/)?.[1]
+    const link = wikiLinks.get(no)
+    if (!link || marker.closest('a, code, pre, svg, math')) continue
+
+    const anchor = body.ownerDocument.createElement('a')
+    anchor.className = 'cite'
+    anchor.href = link.href
+    anchor.dataset.wikiCitation = no
+    anchor.setAttribute('aria-label', `引用 ${no}，打开 Wiki「${link.title}」`)
+    anchor.textContent = marker.textContent
+    marker.replaceWith(anchor)
+  }
+  return body.innerHTML
 }

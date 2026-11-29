@@ -2,10 +2,13 @@ package com.agent.rag.controller;
 
 import com.agent.rag.common.Result;
 import com.agent.rag.dto.req.WikiUpdateRequest;
+import com.agent.rag.dto.resp.TaskProgressVO;
 import com.agent.rag.dto.resp.WikiPageVO;
 import com.agent.rag.service.WikiService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -13,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -37,16 +41,27 @@ public class WikiController {
      * 生成（或重新生成）知识库 Wiki，返回任务 id 供前端轮询 /task/{taskId}
      */
     @PostMapping("/{id}/wiki/generate")
-    public Result<String> generate(@PathVariable Long id) {
-        return Result.success(wikiService.generateWiki(id));
+    public ResponseEntity<Result<String>> generate(@PathVariable Long id) {
+        String taskId = wikiService.generateWiki(id);
+        if (taskId == null) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Result.error(HttpStatus.CONFLICT.value(), "该知识库正在生成 Wiki，请等待当前任务完成"));
+        }
+        return ResponseEntity.ok(Result.success(taskId));
+    }
+
+    @GetMapping("/{id}/wiki/progress")
+    public Result<TaskProgressVO> generationProgress(@PathVariable Long id) {
+        return Result.success(wikiService.getGenerationProgress(id));
     }
 
     /**
-     * Wiki 页面列表（不含正文），按 sortOrder 升序；未生成时返回空数组
+     * Wiki 页面列表默认不含正文，按 sortOrder 升序；未生成时返回空数组
      */
     @GetMapping("/{id}/wiki")
-    public Result<List<WikiPageVO>> list(@PathVariable Long id) {
-        return Result.success(wikiService.listPages(id));
+    public Result<List<WikiPageVO>> list(@PathVariable Long id,
+                                        @RequestParam(defaultValue = "false") boolean includeContent) {
+        return Result.success(wikiService.listPages(id, includeContent));
     }
 
     /**

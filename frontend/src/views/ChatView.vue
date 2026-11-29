@@ -266,7 +266,10 @@
                     >
                       <div class="ref-lead">
                         <span class="refs-num">[{{ s.cite_no ?? i + 1 }}]</span>
-                        <span v-if="s.doc_name" class="refs-doc">{{ s.doc_name }}</span>
+                        <RouterLink v-if="wikiCitations.has(s)" :to="wikiCitations.get(s).to" class="refs-doc refs-wiki">
+                          {{ wikiCitations.get(s).title }}
+                        </RouterLink>
+                        <span v-else-if="s.doc_name || s.title" class="refs-doc">{{ s.doc_name || s.title }}</span>
                       </div>
                       <div class="refs-text">{{ truncateText(s.text) }}</div>
                     </div>
@@ -373,7 +376,7 @@
 </template>
 
 <script setup>
-import { onMounted, onBeforeUnmount, ref, nextTick, watch, computed } from 'vue'
+import { onMounted, onBeforeUnmount, ref, shallowReactive, nextTick, watch, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -397,7 +400,7 @@ import {
 } from '@element-plus/icons-vue'
 import { renderMarkdown } from '../utils/markdown'
 import { readDraft, writeDraft, writeSessionSel, resolveSessionKb, resolveDraftKb } from '../utils/kbMemory'
-import { listMyKnowledge, listDocs, listKnowledgeQuestions } from '../api/knowledge'
+import { listMyKnowledge, listDocs, listKnowledgeQuestions, listWikiPages } from '../api/knowledge'
 import { downloadConversation, readInputDraft, writeInputDraft, visibleSessions } from '../utils/chatConvenience'
 import { getSettings } from '../api/settings'
 import { useAuthStore } from '../stores/auth'
@@ -414,6 +417,7 @@ onBeforeUnmount(() => {
 const chat = useChatStore()
 const route = useRoute()
 const router = useRouter()
+const wikiCitations = shallowReactive(new WeakMap())
 
 const inputText = ref('')
 const knowledgeId = ref('')
@@ -549,7 +553,15 @@ const onEnterKey = (e) => {
 // 气泡 HTML：Markdown 渲染（utils/markdown 内置 [n] 引用高亮与 XSS 消毒）；
 // 流式中把光标拼进 HTML 尾部，闪烁跟随最后一个字符
 const bubbleHtmlOf = (msg) => {
-  const html = renderMarkdown(msg.content)
+  const wikiLinks = new Map()
+  for (const [i, source] of (msg.sources ?? []).entries()) {
+    const citation = wikiCitations.get(source)
+    if (citation) wikiLinks.set(String(source.cite_no ?? i + 1), {
+      href: router.resolve(citation.to).href,
+      title: citation.title,
+    })
+  }
+  const html = renderMarkdown(msg.content, wikiLinks)
   return msg.streaming ? `${html}<span class="typing-cursor"></span>` : html
 }
 
@@ -592,12 +604,39 @@ const ensureDocNames = async (kId) => {
   }
 }
 
+const isWikiSource = (source) => String(source.doc_id ?? '').startsWith('wiki-')
+
 const enrichSourceNames = async (msg) => {
-  if (!msg?.sources?.length || !msg.knowledge_id) return
+  const sources = msg?.sources?.filter((source) => !isWikiSource(source))
+  if (!sources?.length || !msg.knowledge_id) return
   const map = await ensureDocNames(msg.knowledge_id)
-  for (const s of msg.sources) {
+  for (const s of sources) {
     if (s.doc_id && map[s.doc_id]) s.doc_name = map[s.doc_id]
   }
+}
+
+const enrichSources = (messages) => {
+  const wikiRequests = new Map()
+  const wikiLookups = messages.flatMap((msg) => (msg?.sources ?? []).filter(isWikiSource).map(async (source) => {
+    const knowledgeId = source.knowledge_id ?? source.knowledgeId ?? msg.knowledge_id
+    if (!knowledgeId) return
+    if (!wikiRequests.has(knowledgeId)) {
+      wikiRequests.set(knowledgeId, listWikiPages(knowledgeId, { silent: true }).catch(() => []))
+    }
+    // 目录引用使用页面 ID，正文检索使用向量文档 ID，旧会话里也保留这两种格式。
+    const pages = await wikiRequests.get(knowledgeId)
+    const page = pages.find((page) => page.status === 'SUCCESS'
+      && (source.doc_id === `wiki-${page.id}` || source.doc_id === page.vectorDocId))
+    if (page) {
+      wikiCitations.set(source, {
+        title: page.title,
+        to: { name: 'KnowledgeWiki', params: { id: knowledgeId }, query: { page: String(page.id) } },
+      })
+    } else {
+      wikiCitations.delete(source)
+    }
+  }))
+  return Promise.all([...wikiLookups, ...messages.map(enrichSourceNames)])
 }
 
 const refsOpenOf = (msg) => (msg.refsOpen !== undefined ? msg.refsOpen : !refsCollapsedDefault.value)
@@ -606,13 +645,7 @@ const toggleRefs = (msg) => {
   msg.refsOpen = !refsOpenOf(msg)
 }
 
-const enrichHistorySources = async () => {
-  await Promise.all(
-    chat.messages
-      .filter((m) => m.sources?.length && m.knowledge_id)
-      .map((m) => enrichSourceNames(m))
-  )
-}
+const enrichHistorySources = () => enrichSources(chat.messages)
 
 const loadKnowledge = async () => {
   if (!authStore.isLogin) return
@@ -683,7 +716,7 @@ const sendQuery = async (text) => {
           // 空会话已定型：按规则清空草稿，之后新开的空对话知识库选择为空
           if (wasEmptySession) writeDraft(kbNamespace(), '')
           await chat.finishStream(payload, true)
-          await enrichSourceNames(chat.messages[chat.messages.length - 1])
+          await enrichSources([chat.messages[chat.messages.length - 1]])
           scrollToBottom()
         } else if (payload.type === 'error') {
           throw new Error(payload.message || '对话出错')
@@ -761,16 +794,27 @@ const copyMessage = async (msg) => {
   }
 }
 
-// 正文引用编号 [n] 点击：展开引用区，滚动定位并闪烁高亮对应条目
+// Wiki 引用打开原页，其余引用滚动到会话中的参考片段。
 const onMessageAreaClick = (e) => {
   const citeEl = e.target.closest('.cite')
-  if (!citeEl) return
+  if (!citeEl || e.defaultPrevented) return
   const row = citeEl.closest('.msg-row')
   const idx = row ? Number(row.dataset.midx) : NaN
   const msg = chat.messages[idx]
   if (!msg?.sources?.length) return
   const no = (citeEl.textContent.match(/\d+/) || [])[0]
   if (!no) return
+  if (citeEl.hasAttribute('data-wiki-citation')) {
+    if (e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    const source = msg.sources.find((source, i) => String(source.cite_no ?? i + 1) === no)
+    const citation = wikiCitations.get(source)
+    if (citation) {
+      e.preventDefault()
+      return router.push(citation.to)
+    }
+    return
+  }
+  if (citeEl.closest('a')) return
   msg.refsOpen = true
   nextTick(() => {
     const target = messageAreaRef.value?.querySelector(
@@ -1602,7 +1646,7 @@ watch(
 }
 
 /* 引用高亮与跳跃定位 */
-.cite {
+.msg-text :deep(.cite) {
   display: inline-block;
   margin: 0 2px;
   padding: 0 4px;
@@ -1615,12 +1659,23 @@ watch(
   transition: all 0.15s ease;
 }
 
-.cite:hover {
+.msg-text :deep(.cite:hover) {
   background: var(--brand);
   color: var(--card);
 }
 
-.msg-bubble.user .cite {
+.msg-text :deep(a[data-wiki-citation]) {
+  min-height: 24px;
+  align-content: center;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.msg-text :deep(a[data-wiki-citation]:focus-visible) {
+  outline: 2px solid var(--brand);
+}
+
+.msg-bubble.user .msg-text :deep(.cite) {
   background: color-mix(in srgb, var(--card) 25%, transparent);
   color: var(--card);
 }
@@ -1718,6 +1773,20 @@ watch(
 .refs-doc {
   font-weight: 600;
   color: var(--t1);
+}
+
+.refs-wiki {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  overflow-wrap: anywhere;
+}
+
+.refs-wiki:hover {
+  color: var(--brand-hover);
 }
 
 .refs-text {

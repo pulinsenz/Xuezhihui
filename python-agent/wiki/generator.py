@@ -47,14 +47,16 @@ class WikiGenerationError(Exception):
     """Wiki 生成核心逻辑的业务失败（worker 拿到的是裸异常，消息才可读）"""
 
 
-def process_wiki_generate(knowledge_id: str, docs: List[dict]) -> dict:
+def process_wiki_generate(knowledge_id: str, docs: List[dict], report_progress=None) -> dict:
     """Wiki 生成核心逻辑：解析 → 大纲 → 逐页 → 回灌。
     docs: [{"doc_id", "name", "file_url"}]；返回回调 Java 的结果体。"""
     llm = runtime.user_llm or runtime.llm
 
     # 1. 解析文档 + 分块缓存（单篇失败跳过，不阻断整任务）
     usable: List[dict] = []
-    for doc in docs:
+    if report_progress:
+        report_progress("READING_DOCUMENTS", 0, len(docs))
+    for index, doc in enumerate(docs, start=1):
         doc_id, name = str(doc.get("doc_id", "")), str(doc.get("name", ""))
         try:
             text = _load_file(doc.get("file_url", ""), name)
@@ -66,10 +68,15 @@ def process_wiki_generate(knowledge_id: str, docs: List[dict]) -> dict:
         except Exception as e:
             logger.warning("Wiki 源文档解析失败，跳过: knowledge_id=%s, doc=%s, error=%s",
                            knowledge_id, name, e)
+        finally:
+            if report_progress:
+                report_progress("READING_DOCUMENTS", index, len(docs))
     if not usable:
         raise WikiGenerationError("所有文档解析失败或内容为空，无法生成 Wiki")
 
     # 2. 大纲规划（解析失败降级单页总览，保证产出可用）
+    if report_progress:
+        report_progress("PLANNING")
     doc_ids = {d["doc_id"] for d in usable}
     try:
         outline = _parse_outline(
@@ -83,6 +90,8 @@ def process_wiki_generate(knowledge_id: str, docs: List[dict]) -> dict:
 
     # 3. 逐页撰写 + 回灌（页面级容错：单页失败不影响其余页）
     pages = []
+    if report_progress:
+        report_progress("WRITING", 0, len(outline))
     for idx, entry in enumerate(outline, start=1):
         page = {"title": entry["title"], "summary": entry["summary"],
                 "source_doc_ids": json.dumps(entry["sources"], ensure_ascii=False),
@@ -107,6 +116,8 @@ def process_wiki_generate(knowledge_id: str, docs: List[dict]) -> dict:
             logger.warning("Wiki 页面生成失败: knowledge_id=%s, title=%s, error=%s",
                            knowledge_id, entry["title"], page["error_msg"])
         pages.append(page)
+        if report_progress:
+            report_progress("WRITING", idx, len(outline))
 
     succeeded = [p for p in pages if p["status"] == "SUCCESS"]
     status = "SUCCESS" if succeeded else "FAILED"

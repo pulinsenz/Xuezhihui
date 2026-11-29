@@ -59,7 +59,8 @@ export const uploadDoc = (id, file) => {
 }
 
 /** 知识库文档列表（deleted 过滤：null=全部/0=正常/1=已删除；category：null/all=全部, vectorized=已入库, unvectorized=未入库） */
-export const listDocs = (id, deleted, category) => request.get(`/knowledge/${id}/docs`, { params: { deleted, category } })
+export const listDocs = (id, deleted, category, { includeProgress, silent } = {}) =>
+  request.get(`/knowledge/${id}/docs`, { params: { deleted, category, includeProgress }, silent })
 
 /** 文档内容文件（原始文件，inline 预览），用于「打开」 */
 export const getDocFile = (id, docId) => request.get(`/knowledge/${id}/docs/${docId}/file`, { responseType: 'blob' })
@@ -105,8 +106,16 @@ export const getTask = (taskId) => request.get(`/task/${taskId}`)
 /** 生成（或重新生成）知识库 Wiki，返回 taskId 供轮询 /task/{taskId} */
 export const generateWiki = (id) => request.post(`/knowledge/${id}/wiki/generate`)
 
-/** Wiki 页面列表（不含正文），按 sortOrder 升序；未生成时为空数组 */
-export const listWikiPages = (id) => request.get(`/knowledge/${id}/wiki`)
+export const getWikiProgress = (id) => request.get(`/knowledge/${id}/wiki/progress`, { silent: true })
+
+/** Wiki 页面列表按 sortOrder 升序，传入 includeContent 可读取正文 */
+export const listWikiPages = (id, { silent, includeContent } = {}) => {
+  const path = `/knowledge/${id}/wiki`
+  const config = {}
+  if (includeContent !== undefined) config.params = { includeContent }
+  if (silent) config.silent = true
+  return Object.keys(config).length ? request.get(path, config) : request.get(path)
+}
 
 /** Wiki 页面详情（含 Markdown 正文） */
 export const getWikiPage = (id, pageId) => request.get(`/knowledge/${id}/wiki/${pageId}`)

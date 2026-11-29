@@ -14,13 +14,13 @@
         </div>
       </div>
       <div class="actions">
-        <el-button v-if="!toolLayout" :icon="Refresh" :disabled="generating" @click="loadAll()">刷新</el-button>
+        <el-button v-if="!toolLayout" :icon="Refresh" @click="refreshWiki">刷新</el-button>
         <el-button
           v-if="canManage"
           type="primary"
           class="generate-btn"
           :icon="toolLayout ? undefined : MagicStick"
-          :loading="generating"
+          :loading="submitting || generating"
           @click="handleGenerate"
         >{{ pages.length ? '重新生成 Wiki' : toolLayout ? '生成 Wiki' : '生成 AI Wiki' }}</el-button>
         <el-dropdown v-if="toolLayout" trigger="click" @command="handleToolCommand">
@@ -42,6 +42,20 @@
         >删除 Wiki</el-button>
       </div>
     </header>
+
+    <section v-if="canManage && (progressText || progressUnavailable)" class="wiki-progress" aria-label="Wiki 生成进度">
+      <p v-if="progressText" role="status">{{ progressText }}</p>
+      <el-progress
+        v-if="progressPercent !== null"
+        :percentage="progressPercent"
+        :show-text="false"
+        aria-label="当前阶段进度"
+      />
+      <div v-if="progressUnavailable" class="wiki-progress-actions">
+        <p role="status">暂时无法更新生成进度。</p>
+        <el-button @click="refreshProgress">重试</el-button>
+      </div>
+    </section>
 
     <!-- 主阅读与大纲区域：弹性双栏，大缩放下高度自适应 -->
     <div ref="readingCard" v-loading="loading" class="wiki-main-card">
@@ -105,13 +119,21 @@
             />
             <div v-else class="md-body" @click="followWikiLink" v-html="rendered" />
             <p v-if="sourceNames.length" class="content-sources">来源文档：{{ sourceNames.join('、') }}</p>
+            <nav v-if="backlinks.length" class="wiki-backlinks" aria-label="引用本页的章节">
+              <h4>引用本页的章节</h4>
+              <ul @click="followWikiLink">
+                <li v-for="page in backlinks" :key="page.id">
+                  <a :href="wikiPageHref(page.id)" :data-wiki-page="page.id">{{ page.title }}</a>
+                </li>
+              </ul>
+            </nav>
           </template>
         </section>
       </template>
 
-      <el-empty v-else-if="!loading" description="尚未生成 Wiki 知识大纲" class="wiki-empty">
+      <el-empty v-else-if="!loading" :description="generating ? '生成完成后将在此显示 Wiki 章节' : '尚未生成 Wiki 知识大纲'" class="wiki-empty">
         <template v-if="canManage && !toolLayout">
-          <el-button type="primary" class="generate-btn" :icon="MagicStick" :loading="generating" @click="handleGenerate">
+          <el-button type="primary" class="generate-btn" :icon="MagicStick" :loading="submitting || generating" @click="handleGenerate">
             基于知识库文档生成 Wiki
           </el-button>
         </template>
@@ -147,14 +169,14 @@ import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMoun
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, ArrowLeft, Delete, Edit, MagicStick, Refresh, Top } from '@element-plus/icons-vue'
-import { renderWikiMarkdown } from '../utils/wikiMarkdown'
+import { buildWikiBacklinks, renderWikiMarkdown } from '../utils/wikiMarkdown'
 import { markKnowledgeChanged, useTabRefresh } from '../utils/tabRefresh'
+import { isTaskActive, useTaskPolling } from '../utils/taskProgress'
 import {
   deleteWiki,
   generateWiki,
   getKnowledge,
-  getTask,
-  getWikiPage,
+  getWikiProgress,
   listDocs,
   listWikiPages,
   updateWikiPage,
@@ -170,9 +192,11 @@ const pages = ref([])
 const loading = ref(false)
 const directoryLoading = ref(true)
 const directoryFailed = ref(false)
-const generating = ref(false)
+const wikiProgress = ref(null)
+const progressUnavailable = ref(false)
+const generating = computed(() => isTaskActive(wikiProgress.value))
+const submitting = ref(false)
 const currentId = ref(null)
-const current = ref(null)
 const docNameMap = ref({})
 
 const wikiPage = ref(null)
@@ -225,7 +249,10 @@ const editDialogVisible = ref(false)
 const editing = ref(false)
 const editForm = ref({ title: '', content: '' })
 
-onActivated(() => { active.value = true })
+onActivated(() => {
+  if (!active.value && canManage.value) refreshProgress()
+  active.value = true
+})
 onDeactivated(() => {
   active.value = false
   editDialogVisible.value = false
@@ -237,10 +264,15 @@ const wikiPageLocation = (pageId) => ({
   query: { page: String(pageId) },
 })
 
+const wikiPageHref = (pageId) => router.resolve(wikiPageLocation(pageId)).href
+const findPage = (pageId) => pages.value.find((page) => String(page.id) === String(pageId))
+const current = computed(() => findPage(currentId.value))
+const backlinkIndex = computed(() => buildWikiBacklinks(pages.value))
+const backlinks = computed(() => backlinkIndex.value.get(String(currentId.value)) ?? [])
+
 const rendered = computed(() => {
   if (!current.value?.content) return ''
-  return renderWikiMarkdown(current.value.content, pages.value, currentId.value,
-    (pageId) => router.resolve(wikiPageLocation(pageId)).href)
+  return renderWikiMarkdown(current.value.content, pages.value, currentId.value, wikiPageHref)
 })
 
 const sourceNames = computed(() => {
@@ -252,25 +284,25 @@ const sourceNames = computed(() => {
   }
 })
 
-const goBack = () => router.push(`/knowledge/${knowledgeId}`)
+const goBack = () => {
+  const { wikiDetailBackSteps } = router.options.history.state
+  if (wikiDetailBackSteps) return router.go(-wikiDetailBackSteps)
+  return router.replace({ name: 'KnowledgeDetail', params: { id: knowledgeId } })
+}
 
 const loadKnowledge = async (isCurrent) => {
   const result = await getKnowledge(knowledgeId)
   if (isCurrent()) knowledge.value = result
 }
 
-const findPage = (pageId) => pages.value.find((page) => String(page.id) === String(pageId))
-
-let pageRequest = 0
 let pageListRequest = 0
-let requestedPageId
 
 const loadPages = async (isCurrent, quiet) => {
   const request = ++pageListRequest
   const isListCurrent = () => isCurrent() && request === pageListRequest
   directoryLoading.value = !quiet
   try {
-    const result = await listWikiPages(knowledgeId)
+    const result = await listWikiPages(knowledgeId, { includeContent: true })
     if (!isListCurrent()) return
     pages.value = result
     directoryFailed.value = false
@@ -280,11 +312,7 @@ const loadPages = async (isCurrent, quiet) => {
   } finally {
     if (isListCurrent()) directoryLoading.value = false
   }
-  if (!findPage(currentId.value)) {
-    current.value = null
-    currentId.value = null
-  }
-  const requested = props.knowledgeId ? requestedPageId : route.query?.page
+  const requested = props.knowledgeId ? currentId.value : route.query?.page
   return selectPage((findPage(requested) || pages.value[0])?.id)
 }
 
@@ -308,26 +336,10 @@ const loadAll = useTabRefresh(async (quiet, isCurrent) => {
 }, ['list', 'docs', 'wiki'])
 
 const selectPage = async (pageId, focus = false) => {
-  const request = ++pageRequest
-  requestedPageId = pageId
-  if (!pageId) {
-    current.value = null
-    currentId.value = null
-    return
-  }
-  let page
-  try {
-    page = await getWikiPage(knowledgeId, pageId)
-  } catch {
-    // 请求层已展示失败提示，保留正在阅读的章节。
-    return false
-  }
-  if (disposed || request !== pageRequest) return
   currentId.value = pageId
-  current.value = page
   if (focus) {
     await nextTick()
-    if (active.value && request === pageRequest) chapterTitle.value?.focus()
+    if (active.value && currentId.value === pageId) chapterTitle.value?.focus()
   }
 }
 
@@ -335,7 +347,12 @@ const navigatePage = (pageId, focus = false) => {
   if (props.knowledgeId || String(route.query?.page) === String(pageId)) {
     return selectPage(pageId, focus)
   }
-  return router.push(wikiPageLocation(pageId))
+  const { wikiDetailBackSteps } = router.options.history.state
+  return router.push({
+    ...wikiPageLocation(pageId),
+    // 章节保留浏览记录，页内返回按钮仍可回到原来的文档页。
+    state: wikiDetailBackSteps ? { wikiDetailBackSteps: wikiDetailBackSteps + 1 } : undefined,
+  })
 }
 
 const directory = computed(() => ({
@@ -365,54 +382,77 @@ watch(() => route.query?.page, (pageId) => {
   return selectPage((findPage(pageId) || pages.value[0]).id, true)
 })
 
-let pollTimer = null
 let disposed = false
+let progressRequest = 0
 
-const startPolling = (taskId) => {
-  generating.value = true
-  const timer = setInterval(async () => {
-    try {
-      const task = await getTask(taskId)
-      if (disposed || pollTimer !== timer) return
-      if (task.status === 'SUCCESS' || task.status === 'FAILED') {
-        clearInterval(timer)
-        pollTimer = null
-        generating.value = false
-        if (task.status === 'SUCCESS') {
-          markKnowledgeChanged('wiki')
-          ElMessage.success('Wiki 生成完成')
-          await loadAll(true)
-        } else {
-          ElMessage.error(task.message || 'Wiki 生成失败，原有内容已保留')
-        }
-      }
-    } catch {
-      // 任务过期等瞬时错误：下轮重试
+const progressText = computed(() => {
+  if (!wikiProgress.value) return ''
+  const { status, stage, completed, total } = wikiProgress.value
+  if (status === 'PENDING') return '等待生成 Wiki'
+  if (status === 'SUCCESS') return pages.value.length ? 'Wiki 生成完成' : ''
+  if (status === 'FAILED') {
+    return stage === 'PUBLISHING' ? 'Wiki 发布结果待确认，请刷新章节。' : 'Wiki 生成失败，可重新生成。'
+  }
+  if (stage === 'READING_DOCUMENTS') return `正在读取文档 · 已处理 ${completed}/${total} 份`
+  if (stage === 'PLANNING') return '正在规划 Wiki 大纲'
+  if (stage === 'WRITING') return `正在生成章节 · 已处理 ${completed}/${total} 个`
+  if (stage === 'PUBLISHING') return '正在发布 Wiki'
+  return '正在生成 Wiki'
+})
+
+const progressPercent = computed(() => {
+  const { completed, total } = wikiProgress.value || {}
+  if (!generating.value || !Number.isInteger(completed) || !(total > 0)) return null
+  return Math.round(100 * completed / total)
+})
+
+const refreshProgress = async () => {
+  if (!canManage.value || disposed) return
+  const request = ++progressRequest
+  try {
+    const task = await getWikiProgress(knowledgeId)
+    if (disposed || request !== progressRequest) return
+    const previous = wikiProgress.value
+    wikiProgress.value = task
+    progressUnavailable.value = false
+    if (task?.status === 'SUCCESS' && (isTaskActive(previous) || previous?.taskId !== task.taskId)) {
+      if (previous) markKnowledgeChanged('wiki')
+      await loadAll(true)
     }
-  }, 2000)
-  pollTimer = timer
+  } catch {
+    if (!disposed && request === progressRequest) progressUnavailable.value = true
+  }
 }
 
+watch(canManage, (allowed) => {
+  if (allowed) refreshProgress()
+})
+useTaskPolling(() => generating.value, refreshProgress)
+
+const refreshWiki = () => Promise.all([loadAll(), refreshProgress()])
+
 const handleGenerate = async () => {
-  if (pages.value.length) {
-    try {
+  if (disposed || submitting.value || generating.value) return
+  submitting.value = true
+  try {
+    if (pages.value.length) {
       await ElMessageBox.confirm(
         '将基于知识库当前文档重新生成并替换现有 Wiki，是否继续？',
         '重新生成 Wiki',
         { confirmButtonText: '重新生成', cancelButtonText: '取消', type: 'warning' }
       )
-    } catch {
-      return
     }
-  }
-  if (disposed) return
-  try {
+    if (disposed || generating.value) return
     const taskId = await generateWiki(knowledgeId)
     if (disposed) return
-    ElMessage.success('生成任务已提交，可在本页等待完成（页面数越多耗时越长）')
-    startPolling(taskId)
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.message || '提交生成任务失败')
+    wikiProgress.value = { taskId, status: 'PENDING' }
+    ElMessage.success('AI wiki开始生成')
+    await refreshProgress()
+  } catch (error) {
+    // 请求层已提示冲突，在本页接续已存在的任务进度。
+    if (error?.response?.status === 409) await refreshProgress()
+  } finally {
+    submitting.value = false
   }
 }
 
@@ -435,7 +475,7 @@ const handleDeleteWiki = async () => {
   await selectPage()
 }
 
-const handleToolCommand = (command) => command === 'refresh' ? loadAll() : handleDeleteWiki()
+const handleToolCommand = (command) => command === 'refresh' ? refreshWiki() : handleDeleteWiki()
 
 const openEditDialog = () => {
   editForm.value = { title: current.value?.title || '', content: current.value?.content || '' }
@@ -457,11 +497,32 @@ const handleSaveEdit = async () => {
 onMounted(loadAll)
 onBeforeUnmount(() => {
   disposed = true
-  if (pollTimer) clearInterval(pollTimer)
 })
 </script>
 
 <style scoped>
+.wiki-progress {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  background: var(--card);
+  color: var(--t2);
+  font-size: var(--text-body);
+}
+
+.wiki-progress-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.wiki-progress-actions .el-button {
+  min-height: 40px;
+}
+
 .wiki-page {
   width: 100%;
   display: flex;
@@ -761,16 +822,45 @@ onBeforeUnmount(() => {
   margin: 0 0 14px;
 }
 
+.wiki-backlinks {
+  margin-block-start: 16px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--line);
+  font-size: var(--text-body);
+}
+
+.wiki-backlinks h4 {
+  margin: 0 0 4px;
+  font-size: var(--text-body);
+  color: var(--t1);
+}
+
+.wiki-backlinks ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.wiki-backlinks a {
+  display: inline-block;
+  min-height: 40px;
+  align-content: center;
+  overflow-wrap: anywhere;
+}
+
+.wiki-backlinks a,
 .md-body :deep(a[data-wiki-page]) {
   color: var(--brand);
   text-decoration: underline;
   text-underline-offset: 0.15em;
 }
 
+.wiki-backlinks a:hover,
 .md-body :deep(a[data-wiki-page]:hover) {
   color: var(--brand-hover);
 }
 
+.wiki-backlinks a:focus-visible,
 .md-body :deep(a[data-wiki-page]:focus-visible) {
   outline: 2px solid var(--brand);
 }

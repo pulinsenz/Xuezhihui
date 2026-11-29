@@ -34,6 +34,16 @@ describe('AI Wiki api', () => {
     expect(request.get).toHaveBeenCalledWith('/knowledge/7/wiki')
   })
 
+  it('listWikiPages 可以请求同时返回正文', () => {
+    listWikiPages(7, { includeContent: true })
+    expect(request.get).toHaveBeenCalledWith('/knowledge/7/wiki', { params: { includeContent: true } })
+  })
+
+  it('Wiki 引用后台查询只请求章节元数据', () => {
+    listWikiPages(7, { silent: true })
+    expect(request.get).toHaveBeenCalledWith('/knowledge/7/wiki', { silent: true })
+  })
+
   it('getWikiPage → GET /knowledge/{id}/wiki/{pageId}', () => {
     getWikiPage(7, 42)
     expect(request.get).toHaveBeenCalledWith('/knowledge/7/wiki/42')

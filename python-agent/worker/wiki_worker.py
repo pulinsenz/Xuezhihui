@@ -2,9 +2,9 @@
 AI Wiki 长任务消费者：从 Redis List 取 Wiki 生成任务 → 执行 → 更新 Redis 状态 → 回调 Java 回写 MySQL。
 与 VectorizeWorker 同模式（BRPOP 阻塞消费 / Hash 状态 / X-Agent-Token 回调），队列 key 不同。
 """
-import json
 import threading
 import time
+from functools import partial
 
 from config import settings
 from storage.task_store import TaskStore
@@ -47,32 +47,33 @@ class WikiWorker:
         task_id = task.get("task_id")
         knowledge_id = task.get("knowledge_id")
         docs = task.get("docs", [])
-        self.task_store.update_status(task_id, "PROCESSING", finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        self.task_store.update_status(task_id, "PROCESSING")
         agent_event(logger, "task_started", task_id=task_id, knowledge_id=knowledge_id, docs=len(docs))
+        report_progress = partial(self.task_store.update_progress, task_id)
         try:
-            result = process_wiki_generate(knowledge_id, docs)
-            if result["status"] == "SUCCESS":
-                self.task_store.update_status(task_id, "SUCCESS",
-                                              finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
-            else:
-                self.task_store.update_status(task_id, "FAILED", message=result.get("message") or "Wiki 生成失败",
-                                              finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
-            self._callback_java(task_id, knowledge_id, result)
-            agent_event(logger, "task_finished", task_id=task_id,
-                        status=result["status"], pages=len(result["pages"]))
+            result = process_wiki_generate(knowledge_id, docs, report_progress=report_progress)
         except Exception as e:
             msg = str(e)[:500]
             logger.error("Wiki 生成任务失败: task_id=%s, error=%s", task_id, msg)
-            self.task_store.update_status(task_id, "FAILED", message=msg,
-                                          finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
-            self._callback_java(task_id, knowledge_id,
-                                {"status": "FAILED", "message": msg, "pages": []})
+            result = {"status": "FAILED", "message": msg, "pages": []}
 
-    def _callback_java(self, task_id, knowledge_id, result: dict):
+        status = result["status"]
+        message = result.get("message")
+        if status == "SUCCESS":
+            report_progress("PUBLISHING")
+        saved = self._callback_java(task_id, knowledge_id, result)
+        if status == "SUCCESS" and not saved:
+            status = "FAILED"
+            message = "未能确认 Wiki 发布结果，请刷新章节"
+        self.task_store.update_status(task_id, status, message=message,
+                                      finish_time=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        agent_event(logger, "task_finished", task_id=task_id, status=status, pages=len(result["pages"]))
+
+    def _callback_java(self, task_id, knowledge_id, result: dict) -> bool:
         """回写 Java：SUCCESS 整体替换 wiki_page，FAILED 旧 Wiki 保留（Python 不直连 MySQL）"""
         if not settings.java_token:
             logger.warning("JAVA_TOKEN 未配置，Wiki 任务结果无法回写 Java")
-            return
+            return False
         url = f"{settings.java_base_url.rstrip('/')}/internal/agent/wiki-callback"
         body = {
             "task_id": str(task_id),
@@ -97,7 +98,9 @@ class WikiWorker:
             # trust_env=False：内部回调直连，避开 Windows 系统代理（踩坑见 改错.md）；复用共享连接池
             resp = get_shared_client().post(url, json=body,
                                             headers={"X-Agent-Token": settings.java_token}, timeout=10)
-            if resp.status_code != 200:
-                logger.warning("Wiki 任务结果回写失败: status=%s", resp.status_code)
+            if resp.status_code == 200 and resp.json().get("code") == 0:
+                return True
+            logger.warning("Wiki 任务结果回写失败: task_id=%s, status=%s", task_id, resp.status_code)
         except Exception as e:
             logger.warning("Wiki 任务结果回写异常: %s", e)
+        return False

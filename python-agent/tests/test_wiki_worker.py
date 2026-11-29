@@ -9,9 +9,13 @@ class FakeTaskStore:
 
     def __init__(self):
         self.calls = []
+        self.progress = []
 
     def update_status(self, task_id, status, message=None, **extra):
         self.calls.append({"task_id": task_id, "status": status, "message": message, "extra": extra})
+
+    def update_progress(self, task_id, stage, completed=None, total=None):
+        self.progress.append((task_id, stage, completed, total))
 
     def brpop(self, queue, timeout=5):
         return None
@@ -35,12 +39,18 @@ def test_handle_success_updatesStatusAndCallbacks(monkeypatch):
     worker = WikiWorker(store)
     monkeypatch.setattr("worker.wiki_worker.process_wiki_generate", lambda *a, **k: dict(_RESULT))
     callbacks = []
-    worker._callback_java = lambda *a, **k: callbacks.append(a)
+    def save(*args):
+        assert store.calls[-1]["status"] == "PROCESSING"
+        callbacks.append(args)
+        return True
+
+    worker._callback_java = save
 
     worker._handle(_task())
 
     statuses = [c["status"] for c in store.calls]
     assert statuses == ["PROCESSING", "SUCCESS"], f"状态应 PROCESSING→SUCCESS，实际 {statuses}"
+    assert store.progress[-1] == ("w1", "PUBLISHING", None, None)
     assert callbacks == [("w1", "k1", _RESULT)]
 
 
@@ -94,6 +104,21 @@ class FakeHttpClient:
 
 class FakeResp:
     status_code = 200
+
+    def json(self):
+        return {"code": 0}
+
+
+def test_handle_does_not_report_success_when_publish_is_unconfirmed(monkeypatch):
+    store = FakeTaskStore()
+    worker = WikiWorker(store)
+    monkeypatch.setattr("worker.wiki_worker.process_wiki_generate", lambda *a, **k: dict(_RESULT))
+    monkeypatch.setattr(worker, "_callback_java", lambda *args: False)
+
+    worker._handle(_task())
+
+    assert store.calls[-1]["status"] == "FAILED"
+    assert "未能确认" in store.calls[-1]["message"]
 
 
 def test_callback_java_body_shape(monkeypatch):

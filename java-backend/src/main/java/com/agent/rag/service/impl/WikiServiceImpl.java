@@ -6,6 +6,7 @@ import com.agent.rag.common.ErrorCode;
 import com.agent.rag.dto.req.DeleteVectorRequest;
 import com.agent.rag.dto.req.WikiCallbackRequest;
 import com.agent.rag.dto.req.WikiUpdateRequest;
+import com.agent.rag.dto.resp.TaskProgressVO;
 import com.agent.rag.dto.resp.WikiPageVO;
 import com.agent.rag.entity.KnowledgeDoc;
 import com.agent.rag.entity.WikiPage;
@@ -71,14 +72,20 @@ public class WikiServiceImpl implements WikiService {
     }
 
     @Override
-    public List<WikiPageVO> listPages(Long knowledgeId) {
+    public TaskProgressVO getGenerationProgress(Long knowledgeId) {
+        knowledgeService.getManageableKnowledge(knowledgeId);
+        return taskService.getWikiProgress(knowledgeId);
+    }
+
+    @Override
+    public List<WikiPageVO> listPages(Long knowledgeId, boolean includeContent) {
         knowledgeService.getViewableKnowledge(knowledgeId);
         List<WikiPage> pages = wikiPageMapper.selectList(new LambdaQueryWrapper<WikiPage>()
                 .eq(WikiPage::getKnowledgeId, knowledgeId)
                 .orderByAsc(WikiPage::getSortOrder));
         List<WikiPageVO> vos = new ArrayList<>();
         for (WikiPage page : pages) {
-            vos.add(toVO(page, false));
+            vos.add(toVO(page, includeContent));
         }
         return vos;
     }
@@ -188,6 +195,7 @@ public class WikiServiceImpl implements WikiService {
     private WikiPageVO toVO(WikiPage page, boolean includeContent) {
         WikiPageVO vo = new WikiPageVO();
         vo.setId(page.getId());
+        vo.setVectorDocId(page.getVectorDocId());
         vo.setTitle(page.getTitle());
         vo.setSummary(page.getSummary());
         if (includeContent) {

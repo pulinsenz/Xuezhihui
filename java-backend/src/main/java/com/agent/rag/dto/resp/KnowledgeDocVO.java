@@ -32,6 +32,8 @@ public class KnowledgeDocVO implements Serializable {
 
     private String vectorStatus;
 
+    private TaskProgressVO vectorProgress;
+
     private String errorMsg;
 
     /**
